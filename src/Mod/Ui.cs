@@ -69,6 +69,24 @@ namespace RDR2Coop.Mod
             Function.Call(BgDisplayText, new InputArgument(s), x, y);
         }
 
+        // A spoken line, in the game's HUD text, with the subtitle speaker colour
+        // (COLOR_SUBTITLE_SPEAKER is in this game). No box. The audio engine's own
+        // subtitle widget is not a script call in this build, so this is that text
+        // command, not a second copy of the co-op menu.
+        public static void Subtitle(string marked, string plain, float x, float y, float scale)
+        {
+            if (string.IsNullOrEmpty(plain) || string.IsNullOrEmpty(marked)) return;
+            Text(plain, x + 0.0012f, y + 0.0022f, scale, Color.FromArgb(190, 0, 0, 0));
+            string text = new string(Array.FindAll(marked.ToCharArray(), ch => ch != '<' && ch != '>'));
+            if (Visuals.GameFont) text = "<FONT FACE='" + BodyFont + "'>" + text + "</FONT>";
+            UIDEBUG._BG_SET_TEXT_SCALE(scale, scale);
+            UIDEBUG._BG_SET_TEXT_COLOR(242, 242, 242, 255);
+            ulong s = Function.Call<ulong>(VarString, 10, new InputArgument((ulong)Pin("LITERAL_STRING").ToInt64()),
+                                           new InputArgument((ulong)Pin(text).ToInt64()));
+            s = Function.Call<ulong>(VarString, 42, new InputArgument((ulong)Pin("COLOR_STRING").ToInt64()), 0, new InputArgument(s));
+            Function.Call(BgDisplayText, new InputArgument(s), x, y);
+        }
+
         // Inside Centered(), the 1280x720 grid is a 16:9 area in the middle of a wider screen (an ultrawide one stretched
         // the co-op menu across all of it); outside it, the grid is the whole screen as before.
         static float _k = 1f;

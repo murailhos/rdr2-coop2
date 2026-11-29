@@ -141,6 +141,7 @@ static class NetTests
         Run("mission: in hers after a cutscene, a reload is a jump, fail lines round trip", MissionReloadRules);
         Run("speech: who is talking round trips, odd lines dropped", LipsLines);
         Run("speech: a slice of her speakers round trips and stays under the relay cap", SpeechWire);
+        Run("dialogue: her line, in order, gone when the checkpoint moves on", DialogueLines);
         Run("tables: messages parsed and written, bad lines, opens, seats and pays refused, settlements checked", TableMessages);
         Run("tables: open, join (range, 4 seats, asked again), cash for the next hand, leave, no seat, host leaving, too few", TableSeats);
         Run("tables: a whole high card hand for 3: cash, deal, secrets to their owner only, turns, a settlement that adds up, paid once", TableHighCardHand);
@@ -270,6 +271,41 @@ static class NetTests
         Check(cap == "cap Lenny: You sure about this, Arthur?" && PossePlay.TryCaption(cap, out got) && got == "Lenny: You sure about this, Arthur?", "a caption " + cap);
         Check(PossePlay.CaptionLine("~COLOR~Yeah.") == "cap Yeah." && PossePlay.CaptionLine("SAL1_RIDE_LN1") == null, "markup out, a label key is not a line");
         Check(!PossePlay.TryCaption("lips 0 0", out got) && !PossePlay.TryCaption("cap ", out got) && !PossePlay.TryCaption(null, out got), "odd captions dropped");
+    }
+
+    static void DialogueLines()
+    {
+        string begin = PossePlay.DlgBegin("saloon1", 1, 1, 0, 0x6465F4FC, "Lenny", "You sure about this, Arthur?");
+        PossePlay.Dlg d;
+        Check(PossePlay.TryDlg(begin, out d) && !d.End && d.Mission == "saloon1" && d.Speaker == "Lenny"
+              && d.Text == "You sure about this, Arthur?" && d.LineId == 0x6465F4FC && d.Seq == 1, "a spoken line");
+        string end = PossePlay.DlgEnd("saloon1", 1, 1);
+        Check(PossePlay.TryDlg(end, out d) && d.End && d.Generation == 1 && d.Seq == 1, "the line ends");
+        Check(PossePlay.DlgBegin("saloon1", 1, 1, 0, 0, "Lenny", "Hello there") == null, "a line with no id is not sent");
+        Check(PossePlay.DlgBegin("saloon1", 1, 1, 0, 1, "Lenny", "SAL1_RIDE_LN1") == null, "an unresolved key is not sent");
+        Check(!PossePlay.TryDlg("dlg e saloon1 1", out d) && !PossePlay.TryDlg("lips 0 0", out d) && !PossePlay.TryDlg(null, out d), "odd dialogue dropped");
+        var reel = new PossePlay.Reel();
+        Check(PossePlay.TryDlg(begin, out d) && reel.Offer(d, 1000) && reel.Visible(1000), "the guest shows her line");
+        Check(!reel.Offer(d, 1100) && reel.Visible(1000), "the same line is not shown twice");
+        string next = PossePlay.DlgBegin("saloon1", 1, 2, 0, 2, "Arthur", "I am.");
+        Check(PossePlay.TryDlg(next, out d) && reel.Offer(d, 2000) && reel.Seq == 2 && reel.Text == "I am.", "the next line replaces it");
+        string older = PossePlay.DlgBegin("saloon1", 1, 1, 0, 9, "Lenny", "Late reply.");
+        Check(PossePlay.TryDlg(older, out d) && !reel.Offer(d, 2100) && reel.Text == "I am.", "an older line is dropped");
+        string moved = PossePlay.DlgGen("saloon1", 2);
+        Check(PossePlay.TryDlg(moved, out d) && d.Advance && reel.Offer(d, 3000) && reel.Generation == 2 && !reel.Visible(3000), "the checkpoint retires the line");
+        Check(!reel.Offer(d, 3001), "the same checkpoint is not applied twice");
+        string door = PossePlay.DlgBegin("saloon1", 2, 1, 0, 3, "Lenny", "After the door.");
+        Check(PossePlay.TryDlg(door, out d) && reel.Offer(d, 3000) && reel.Generation == 2 && reel.Text == "After the door.", "a new checkpoint starts clean");
+        string stale = PossePlay.DlgBegin("saloon1", 1, 5, 0, 4, "Arthur", "From before.");
+        Check(PossePlay.TryDlg(stale, out d) && !reel.Offer(d, 3100), "a line from the last checkpoint is not replayed");
+        Check(PossePlay.TryDlg(PossePlay.DlgEnd("saloon1", 2, 1), out d) && reel.Offer(d, 3200) && !reel.Visible(3200), "ending the line takes it off");
+        var late = new PossePlay.Reel();
+        string aged = PossePlay.DlgBegin("saloon1", 1, 1, 7000, 8, "Arthur", "Almost done.");
+        Check(PossePlay.TryDlg(aged, out d) && late.Offer(d, 10000) && late.Visible(10000) && !late.Visible(11001), "a late packet does not run the full time again");
+        var look = PossePlay.Present("Lenny", "~COLOR_RED~You sure about this, Arthur? It is a long ride and the words keep going past one line of the subtitle.");
+        Check(look != null && look.Length == 2 && look[0].Marked.IndexOf("COLOR_SUBTITLE_SPEAKER") >= 0
+              && look[0].Marked.IndexOf("COLOR_RED") < 0 && look[0].Plain.StartsWith("Lenny "), "the speaker uses the subtitle colour and the line wraps");
+        Check(PossePlay.Present("", "   ") == null, "a blank line is not drawn");
     }
 
     static void SpeechWire()

@@ -4,6 +4,7 @@
 // "recap <MISSION> <seconds> <cents> <honor> <kills> <heads> <GOLD|SILVER|BRONZE>"
 // "say <0 greet, 1 antagonize, 2 whistle>"
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 
@@ -340,6 +341,260 @@ namespace RDR2Coop.Net
             if (v < -20000f) return -20000f;
             if (v > 20000f) return 20000f;
             return v;
+        }
+
+        // One spoken line from her game, after the sentence is resolved.
+        // "dlg b <mission> <generation> <seq> <ageMs> <lineId> <speaker|-> <sentence>"
+        // "dlg e <mission> <generation> <seq>" closes it. A later generation
+        // (the next checkpoint) drops anything still showing.
+        public struct Dlg
+        {
+            public bool End;
+            public bool Advance;
+            public string Mission;
+            public int Generation;
+            public int Seq;
+            public int AgeMs;
+            public uint LineId;
+            public string Speaker;
+            public string Text;
+        }
+
+        public static string DlgBegin(string mission, int generation, int seq, int ageMs, uint lineId, string speaker, string text)
+        {
+            if (!Token(mission) || generation < 1 || generation > 9999 || seq < 1 || seq > 99999) return null;
+            if (ageMs < 0 || ageMs > 60000 || lineId == 0) return null;
+            string who = SpeakerToken(speaker);
+            string body = StripCodes(text);
+            if (!HasLetter(body) || IsLabelKey(body)) return null;
+            if (body.Length > 160) body = body.Substring(0, 160);
+            return string.Format(CultureInfo.InvariantCulture, "dlg b {0} {1} {2} {3} {4:X8} {5} {6}",
+                mission, generation, seq, ageMs, lineId, who, body);
+        }
+
+        public static string DlgEnd(string mission, int generation, int seq)
+        {
+            if (!Token(mission) || generation < 1 || generation > 9999 || seq < 1 || seq > 99999) return null;
+            return string.Format(CultureInfo.InvariantCulture, "dlg e {0} {1} {2}", mission, generation, seq);
+        }
+
+        // The checkpoint moved. Older lines are finished. A line already showing
+        // in this generation is left up: this is not an end.
+        public static string DlgGen(string mission, int generation)
+        {
+            if (!Token(mission) || generation < 1 || generation > 9999) return null;
+            return string.Format(CultureInfo.InvariantCulture, "dlg g {0} {1}", mission, generation);
+        }
+
+        public static bool TryDlg(string text, out Dlg line)
+        {
+            line = new Dlg();
+            var p = (text ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (p.Length == 4 && p[0] == "dlg" && p[1] == "g" && Token(p[2]))
+            {
+                int moved;
+                if (!Num(p[3], out moved) || moved < 1 || moved > 9999) return false;
+                line.Mission = p[2];
+                line.Generation = moved;
+                line.Advance = true;
+                return true;
+            }
+            if (p.Length < 5 || p[0] != "dlg" || !Token(p[2])) return false;
+            int gen, seq;
+            if (!Num(p[3], out gen) || gen < 1 || gen > 9999) return false;
+            if (!Num(p[4], out seq) || seq < 1 || seq > 99999) return false;
+            line.Mission = p[2];
+            line.Generation = gen;
+            line.Seq = seq;
+            if (p[1] == "e" && p.Length == 5) { line.End = true; return true; }
+            if (p[1] != "b" || p.Length < 9) return false;
+            int age;
+            uint id;
+            if (!Num(p[5], out age) || age < 0 || age > 60000) return false;
+            if (!uint.TryParse(p[6], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out id) || id == 0) return false;
+            if (p[7] != "-" && !SpeakerOk(p[7])) return false;
+            var sb = new StringBuilder();
+            for (int i = 8; i < p.Length; i++)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(p[i]);
+            }
+            string body = StripCodes(sb.ToString());
+            if (!HasLetter(body) || IsLabelKey(body)) return false;
+            line.AgeMs = age;
+            line.LineId = id;
+            line.Speaker = p[7] == "-" ? "" : p[7];
+            line.Text = body;
+            return true;
+        }
+
+        // The guest's copy of the line. One at a time, in sequence, and gone
+        // when the checkpoint generation moves on.
+        public sealed class Reel
+        {
+            public const int MaxMs = 8000;
+            public int Generation { get; private set; }
+            public int Seq { get; private set; }
+            public string Mission { get; private set; }
+            public string Speaker { get; private set; }
+            public string Text { get; private set; }
+            public bool Showing { get; private set; }
+            int _shownAt;
+
+            public bool Offer(Dlg line, int now)
+            {
+                if (line.Mission == null || line.Generation < 1) return false;
+                if (line.Advance)
+                {
+                    if (Mission != null && line.Mission != Mission)
+                    {
+                        Generation = 0;
+                        Seq = 0;
+                        Showing = false;
+                    }
+                    if (line.Generation <= Generation) return false;
+                    Generation = line.Generation;
+                    Mission = line.Mission;
+                    Seq = 0;
+                    Showing = false;
+                    return true;
+                }
+                if (line.Seq < 1) return false;
+                if (Mission != null && line.Mission != Mission)
+                {
+                    Generation = 0;
+                    Seq = 0;
+                    Showing = false;
+                }
+                if (line.Generation < Generation) return false;
+                if (line.Generation > Generation)
+                {
+                    Generation = line.Generation;
+                    Seq = 0;
+                    Showing = false;
+                }
+                Mission = line.Mission;
+                if (line.End)
+                {
+                    if (!Showing || line.Seq != Seq) return false;
+                    Showing = false;
+                    return true;
+                }
+                if (line.Seq <= Seq || string.IsNullOrEmpty(line.Text)) return false;
+                Seq = line.Seq;
+                Speaker = line.Speaker ?? "";
+                Text = line.Text;
+                Showing = true;
+                int age = line.AgeMs < 0 ? 0 : line.AgeMs > MaxMs ? MaxMs : line.AgeMs;
+                _shownAt = now - age;
+                return true;
+            }
+
+            public bool Visible(int now)
+            {
+                if (!Showing) return false;
+                if (unchecked(now - _shownAt) > MaxMs) { Showing = false; return false; }
+                return true;
+            }
+
+            public void Clear()
+            {
+                Showing = false;
+                Seq = 0;
+                Generation = 0;
+                Mission = null;
+                Speaker = null;
+                Text = null;
+            }
+        }
+
+        public struct Shown
+        {
+            public string Marked;
+            public string Plain;
+        }
+
+        // Speaker name in the game's subtitle colour, then the sentence in white.
+        // Two lines at most. Colour codes in the sentence itself are not kept.
+        public static Shown[] Present(string speaker, string sentence)
+        {
+            string body = StripCodes(sentence);
+            if (!HasLetter(body)) return null;
+            if (body.Length > 160) body = body.Substring(0, 160);
+            string second;
+            string first = Wrap(body, 54, out second);
+            string who = SpeakerToken(speaker);
+            if (who == "-") who = "";
+            var lines = new List<Shown>();
+            var top = new Shown();
+            top.Plain = who.Length == 0 ? first : who + " " + first;
+            top.Marked = who.Length == 0 ? "~COLOR_WHITE~" + first : "~COLOR_SUBTITLE_SPEAKER~" + who + "~COLOR_WHITE~ " + first;
+            lines.Add(top);
+            if (second != null)
+            {
+                var more = new Shown();
+                more.Plain = second;
+                more.Marked = "~COLOR_WHITE~" + second;
+                lines.Add(more);
+            }
+            return lines.ToArray();
+        }
+
+        static string SpeakerToken(string speaker)
+        {
+            if (!SpeakerOk(speaker)) return "-";
+            return speaker;
+        }
+
+        static bool SpeakerOk(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length > 24) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z')) return false;
+            }
+            return true;
+        }
+
+        static string StripCodes(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < text.Length && sb.Length < 180; i++)
+            {
+                char c = text[i];
+                if (c == '~')
+                {
+                    int j = text.IndexOf('~', i + 1);
+                    if (j < 0) break;
+                    i = j;
+                    continue;
+                }
+                if (c == '<' || c == '>' || c == '|' || c == '\r' || c == '\n') continue;
+                if (c < ' ') continue;
+                sb.Append(c);
+            }
+            return sb.ToString().Trim();
+        }
+
+        static bool HasLetter(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++) if (char.IsLetter(s[i])) return true;
+            return false;
+        }
+
+        static string Wrap(string text, int width, out string rest)
+        {
+            rest = null;
+            if (text.Length <= width) return text;
+            int cut = text.LastIndexOf(' ', width);
+            if (cut < 12) cut = width;
+            rest = text.Substring(cut).Trim();
+            if (rest.Length > width) rest = rest.Substring(0, width);
+            if (rest.Length == 0) rest = null;
+            return text.Substring(0, cut).Trim();
         }
     }
 }

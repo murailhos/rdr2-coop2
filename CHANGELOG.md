@@ -4,6 +4,12 @@ Servers and players must run the same protocol version; when it changes, update
 the server's relay.py together with the mod.
 
 ## Unreleased
+- A line she is speaking is sent once, with who is talking, the line's id,
+  and the checkpoint it belongs to. The other screen draws it with the game's
+  HUD text and the subtitle speaker colour, centred at the bottom, and takes
+  it down when the line ends or the checkpoint moves on. An older or repeated
+  packet is dropped. This is not the audio engine's own subtitle widget: that
+  widget is not a script call in this build. It is not the co-op menu box.
 - Arriving at the saloon advances the checkpoint while the mission script
   keeps running. That tick now waits four seconds before it asks about the
   script's people again. The same question on that frame closed her.

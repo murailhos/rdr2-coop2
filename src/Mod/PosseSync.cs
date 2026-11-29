@@ -44,6 +44,12 @@ namespace RDR2Coop.Mod
         string _caption, _capSent;
         int _captionUntil, _capSend;
         uint _capMiss;
+        readonly PossePlay.Reel _lines = new PossePlay.Reel();
+        int _dlgGen, _dlgSeq, _dlgCp = int.MinValue;
+        uint _spokenId, _dlgHash;
+        string _dlgMission = "";
+        bool _dlgOpen;
+        string _textMission;
         bool _capAsked, _rideLogged;
         public bool Heard { get; private set; }   // someone in her mission is speaking right now
 
@@ -160,7 +166,8 @@ namespace RDR2Coop.Mod
             else if (_failUntil != 0 && unchecked(Environment.TickCount - _failUntil) >= 0) _failUntil = 0;
             if (!quiet && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0) DrawCard();
             else if (_cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) >= 0) _cardUntil = 0;
-            if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link)) DrawCaption();
+            if (!link.IAmHost && _lines.Visible(Environment.TickCount)) DrawSpoken(_lines.Speaker, _lines.Text);
+            else if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link)) DrawCaption();
             else if (_captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) >= 0) { _caption = null; _captionUntil = 0; }
         }
 
@@ -216,6 +223,17 @@ namespace RDR2Coop.Mod
                 _failPending = true;
                 _failUntil = Environment.TickCount + PossePlay.ReloadHoldMs;
                 CoopScript.Log("checkpoint: " + fail.Mission + " " + fail.Checkpoint + " at " + fail.X + " " + fail.Y);
+                _lines.Clear();
+                return;
+            }
+            PossePlay.Dlg spoken;
+            if (PossePlay.TryDlg(text, out spoken))
+            {
+                if (link.IAmHost || from != link.HostId) return;
+                if (_lines.Offer(spoken, Environment.TickCount) && !spoken.Advance && !spoken.End)
+                    CoopScript.Log("her line: " + (string.IsNullOrEmpty(spoken.Speaker) ? "" : spoken.Speaker + " ") + spoken.Text);
+                else if (spoken.End && _lines.Seq == spoken.Seq)
+                    CoopScript.Log("her line ended");
                 return;
             }
             bool lipsPlayer;
@@ -276,6 +294,13 @@ namespace RDR2Coop.Mod
             _capAsked = false;
             _rideLogged = false;
             Heard = false;
+            _lines.Clear();
+            _dlgOpen = false;
+            _dlgHash = 0;
+            _dlgSeq = 0;
+            _dlgGen = 0;
+            _dlgCp = int.MinValue;
+            _dlgMission = "";
         }
 
         // Arthur, or Lenny (and the other named riders) while a line is actually
@@ -327,7 +352,57 @@ namespace RDR2Coop.Mod
                 if (!_lipsWas) CoopScript.Log(player ? "mission speech: arthur is talking" : "mission speech: a companion is talking");
                 _lipsWas = true;
             }
-            if (cap != null) ShareCaption(link, cap, true, now);
+            NoteEpoch(link);
+            if (!live && _dlgOpen) EndDlg(link);
+            else if (cap != null) SendDlg(link, cap);
+        }
+
+        // A checkpoint moving on, or another mission, retires the line she was on.
+        void NoteEpoch(ServerLink link)
+        {
+            string mission = MissionProbe.RunningName;
+            if (string.IsNullOrEmpty(mission)) mission = "STORY";
+            int cp = MissionProbe.Checkpoint;
+            if (mission == _dlgMission && cp == _dlgCp) return;
+            if (_dlgOpen) EndDlg(link);
+            _dlgMission = mission;
+            _dlgCp = cp;
+            _dlgGen++;
+            _dlgSeq = 0;
+            _dlgHash = 0;
+            string moved = PossePlay.DlgGen(mission, _dlgGen);
+            if (moved != null && link != null)
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, moved);
+        }
+
+        void SendDlg(ServerLink link, string cap)
+        {
+            string sentence;
+            if (!PossePlay.TryCaption(cap, out sentence) || _spokenId == 0) return;
+            if (_spokenId == _dlgHash) return;
+            string speaker = "";
+            int colon = sentence.IndexOf(':');
+            if (colon > 0 && colon < 24)
+            {
+                speaker = sentence.Substring(0, colon).Trim();
+                sentence = sentence.Substring(colon + 1).Trim();
+            }
+            _dlgSeq++;
+            string wire = PossePlay.DlgBegin(_dlgMission, _dlgGen, _dlgSeq, 0, _spokenId, speaker, sentence);
+            if (wire == null) { _dlgSeq--; return; }
+            _dlgHash = _spokenId;
+            _dlgOpen = true;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
+            CoopScript.Log("caption: " + wire);
+        }
+
+        void EndDlg(ServerLink link)
+        {
+            if (!_dlgOpen) return;
+            string wire = PossePlay.DlgEnd(_dlgMission, _dlgGen, _dlgSeq);
+            _dlgOpen = false;
+            _dlgHash = 0;
+            if (wire != null && link != null) link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
         }
 
         // Lenny, Dutch, Molly, or someone riding in Arthur's group. A stranger
@@ -465,10 +540,12 @@ namespace RDR2Coop.Mod
             text = PossePlay.Spoken(text, resolved);
             if (text == null)
             {
+                AskSpeechText();
                 if (_capMiss == 0) CoopScript.Log("caption: the line has no subtitle text (" + raw.ToString("X") + " " + alt.ToString("X") + ")");
                 if (_capMiss < 3) _capMiss++;
                 return null;
             }
+            _spokenId = raw <= uint.MaxValue ? (uint)raw : alt <= uint.MaxValue && alt != 0 ? (uint)alt : Fnv(text);
             if (text.StartsWith("cap ")) text = text.Substring(4);
             _capMiss = 0;
             string who = CastName(ped, player);
@@ -499,6 +576,29 @@ namespace RDR2Coop.Mod
             if (Sentence(known)) return known;
             string label = LabelOf((uint)raw);
             return Sentence(label) ? label : null;
+        }
+
+        // The line's hash is only a sentence once that mission's text is loaded.
+        // The block is asked for by name. Nothing in it is guessed into a line.
+        void AskSpeechText()
+        {
+            string mission = MissionProbe.RunningName;
+            if (string.IsNullOrEmpty(mission) || mission == _textMission) return;
+            _textMission = mission;
+            try
+            {
+                if (HUD._DOES_TEXT_BLOCK_EXIST(mission)) HUD.TEXT_BLOCK_REQUEST(mission);
+                string aud = mission + "aud";
+                if (HUD._DOES_TEXT_BLOCK_EXIST(aud)) HUD.TEXT_BLOCK_REQUEST(aud);
+            }
+            catch (Exception) { }
+        }
+
+        static uint Fnv(string s)
+        {
+            uint h = 2166136261;
+            for (int i = 0; i < s.Length; i++) h = (h ^ s[i]) * 16777619;
+            return h == 0 ? 1 : h;
         }
 
         static string HashText(uint hash)
@@ -579,11 +679,35 @@ namespace RDR2Coop.Mod
         {
             string text = _caption;
             if (string.IsNullOrEmpty(text)) return;
-            float scale = text.Length > 80 ? 0.26f : 0.32f;
-            float half = text.Length * scale * 0.0064f;
-            if (half > 0.44f) half = 0.44f;
-            GRAPHICS.DRAW_RECT(0.5f, 0.90f, half * 2f + 0.04f, 0.038f, 0, 0, 0, 170, false, false);
-            Ui.Text(text, Ui.Mid(0.5f, text, scale), 0.886f, scale, Color.FromArgb(240, 242, 242, 242), Ui.BodyFont);
+            string speaker = "";
+            int colon = text.IndexOf(':');
+            if (colon > 0 && colon < 24)
+            {
+                speaker = text.Substring(0, colon).Trim();
+                text = text.Substring(colon + 1).Trim();
+            }
+            DrawSpoken(speaker, text);
+        }
+
+        // Bottom centre, the way a spoken line sits. Not drawn while his own
+        // game is already showing a scripted line, so the two don't stack.
+        void DrawSpoken(string speaker, string text)
+        {
+            try
+            {
+                int me = PLAYER.PLAYER_PED_ID();
+                if (me != 0 && AUDIO.IS_SCRIPTED_SPEECH_PLAYING((ulong)me)) return;
+            }
+            catch (Exception) { }
+            var lines = PossePlay.Present(speaker, text);
+            if (lines == null) return;
+            float y = lines.Length > 1 ? 0.888f : 0.912f;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                float x = Ui.Mid(0.5f, lines[i].Plain, 0.35f);
+                Ui.Subtitle(lines[i].Marked, lines[i].Plain, x, y, 0.35f);
+                y += 0.030f;
+            }
         }
 
         static bool Talking(int ped)
@@ -838,6 +962,7 @@ namespace RDR2Coop.Mod
         public void Hold(ServerLink link, int _)
         {
             if (link == null) return;
+            if (link.IAmHost && _dlgOpen) EndDlg(link);
             if (link.IAmHost && _tracking && MissionProbe.RunningName == null && !_failHeld)
             {
                 _failHeld = true;
