@@ -28,6 +28,7 @@ namespace RDR2Coop.Mod
             {
                 blip = MAP.BLIP_ADD_FOR_ENTITY(MISC.GET_HASH_KEY(style), entity);
                 Note(blip);
+                if (blip != 0) Mine.Add(blip);   // a copy's marker, not one of the host's mission objectives
             }
             else if (!wanted && has) Remove(ref blip);
         }

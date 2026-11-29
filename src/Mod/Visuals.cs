@@ -32,6 +32,7 @@ namespace RDR2Coop.Mod
     static class Sync
     {
         public static bool Markers = true;      // the host's mission markers on guests' maps
+        public static bool Speech = true;       // her mission dialogue, from her speakers, on the other players' speakers
         public static bool MissionSteps = true; // a guest at one of those markers can call the host over (Y)
         public static bool OwnMissionsAsGuest = false;   // a guest's own story missions still start (normally blocked: MissionBlock)
         public static bool Explosions = true;   // dynamite and fire reach the game that owns the area
@@ -43,7 +44,7 @@ namespace RDR2Coop.Mod
 
         public static void Load(Ini ini)
         {
-            Markers = On(ini, "Markers"); MissionSteps = On(ini, "MissionSteps"); OwnMissionsAsGuest = ini.Get("Gameplay", "OwnMissionsAsGuest", "No").Trim().Equals("Yes", System.StringComparison.OrdinalIgnoreCase); Explosions = On(ini, "Explosions");
+            Markers = On(ini, "Markers"); Speech = On(ini, "Speech"); MissionSteps = On(ini, "MissionSteps"); OwnMissionsAsGuest = ini.Get("Gameplay", "OwnMissionsAsGuest", "No").Trim().Equals("Yes", System.StringComparison.OrdinalIgnoreCase); Explosions = On(ini, "Explosions");
             Law = On(ini, "Law"); Doors = On(ini, "Doors"); Trains = On(ini, "Trains"); MiniGames = On(ini, "MiniGames");
             Cutscenes.On = On(ini, "Cutscenes");
             HostWorld.On = On(ini, "HostWorld");

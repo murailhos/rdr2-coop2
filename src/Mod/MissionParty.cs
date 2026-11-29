@@ -32,8 +32,11 @@ namespace RDR2Coop.Mod
         bool _hostOff;         // the host switched the party off: don't start it again until they switch it on
         readonly FollowPrompt _prompt = new FollowPrompt();
         bool _hidden;          // our screen is faded and we are frozen for the host's cutscene
+        bool _require, _hostWasScene, _sawRelease;
+        long _pulled = -10000, _requireSince;
         int _lastCash = -1;
         readonly Random _rng = new Random();
+        bool _rejoin;          // our last session ended while we were in a party: the next invite is a reconnect
 
         public bool IsMember => _mode == Mode.Member;
         public bool Near { get; private set; }   // a member within reach of the host (not asked to come over first)
@@ -53,6 +56,7 @@ namespace RDR2Coop.Mod
         void Start(ServerLink link, bool auto)
         {
             _mode = Mode.Hosting;
+            _rejoin = false;
             _lastCash = MONEY._MONEY_GET_CASH_BALANCE();
             Money.Given = 0;   // what the mod paid before the party is in _lastCash already
             _partyId = (uint)_rng.Next(1, int.MaxValue);
@@ -84,10 +88,22 @@ namespace RDR2Coop.Mod
         }
         bool _goNow;
 
-        // Host: someone joined the server while a party runs: ask them too.
+        // Host: the roster changed. Drop anyone who left, then invite again so a guest who
+        // reconnected (new id, membership cleared) is put back in this same party. Amount is
+        // 1 while a story mission is on, so they hear that with the invite.
         public void OnRoster(ServerLink link)
         {
-            if (_mode == Mode.Hosting) link.SendParty(new PartyMsg { Kind = PartyKind.Invite, PartyId = _partyId });
+            if (_mode != Mode.Hosting) return;
+            var roster = new HashSet<byte>();
+            foreach (var e in link.Roster) roster.Add(e.Id);
+            var keep = PartyResume.StillHere(_members, roster, link.MyId);
+            bool fewer = keep.Count != _members.Count;
+            _members.Clear();
+            foreach (var id in keep) _members.Add(id);
+            bool mission = MissionProbe.StoryMission;
+            link.SendParty(new PartyMsg { Kind = PartyKind.Invite, PartyId = _partyId, Amount = mission ? 1 : 0 });
+            CoopScript.Log($"party {_partyId}: resync: {keep.Count} still with you, invite sent again" +
+                           (fewer ? " (someone had left)" : "") + (mission ? " (a story mission is on)" : ""));
         }
 
         public void OnMessage(byte from, PartyMsg m, ServerLink link)
@@ -96,13 +112,20 @@ namespace RDR2Coop.Mod
             {
                 case PartyKind.Invite when from == link.HostId:
                     CoopScript.Log($"party {m.PartyId}: invited by {link.NameOf(from)}");
-                    if (_mode == Mode.Member && m.PartyId == _partyId) break;   // already in
+                    if (!PartyResume.AcceptInvite(_mode == Mode.Member, _partyId, m.PartyId)) break;   // already in this one
+                    bool again = _rejoin;
+                    _rejoin = false;
                     _mode = Mode.Member;   // in by default: the prompt asks before any move while far away
                     _partyId = m.PartyId;
                     _host = from;
                     _prompt.Reset();
                     link.SendParty(new PartyMsg { Kind = PartyKind.Accept, PartyId = _partyId });
-                    Say($"Co-op: you're in {link.NameOf(from)}'s mission party (you're asked before being moved to them from far away)");
+                    if (again)
+                    {
+                        CoopScript.Log($"party {m.PartyId}: resync: back in the mission party" + (m.Amount != 0 ? " (a story mission is on)" : ""));
+                        Say($"Co-op: back in {link.NameOf(from)}'s mission party" + (m.Amount != 0 ? " (a story mission is on)" : ""));
+                    }
+                    else Say($"Co-op: you're in {link.NameOf(from)}'s mission party (you're asked before being moved to them from far away)");
                     break;
                 case PartyKind.Accept when _mode == Mode.Hosting && m.PartyId == _partyId:
                     _members.Add(from);
@@ -164,9 +187,11 @@ namespace RDR2Coop.Mod
             var me = Game.Player.Character;
             bool far = me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > FarDistance;
             Near = !far;
+            NoteScene(host, now);
 
             // Far from the host and about to be faded out or moved: ask first. Close by, we're in their world already.
-            bool wanted = far && !_hidden, go = _prompt.Tick(wanted, now) || (_goNow && wanted);
+            // After a shared cutscene he is brought in, not asked.
+            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now) || (_goNow && wanted);
             _goNow = false;
             if (wanted && !go)
             {
@@ -178,7 +203,7 @@ namespace RDR2Coop.Mod
                 return;
             }
 
-            if (hostHidden)
+            if (hostHidden && !Cutscenes.Released)
             {
                 Hide();
                 if (Cutscenes.Playing) return;   // the host's cutscene plays here too (Cutscenes.cs): no black screen
@@ -193,6 +218,7 @@ namespace RDR2Coop.Mod
                 Show();
                 return;
             }
+            if (RequireAfterScene(host, me, link, now)) return;
             if (far)
             {
                 CAM.DO_SCREEN_FADE_OUT(300);
@@ -237,11 +263,67 @@ namespace RDR2Coop.Mod
             Ui.Text(next, 0.5f - next.Length * 0.00875f * 0.4f, 0.5f, 0.4f, Color.FromArgb(220, 200, 190, 170));
         }
 
-        public void Leave()
+        // reconnect: the session dropped (not the host ending the party). Membership is cleared so the
+        // host's next invite, same party id and all, is accepted and puts us back in.
+        public void Leave(bool reconnect = false)
         {
+            if (reconnect && _mode != Mode.None) _rejoin = true;
             Show();
             _members.Clear();
             _prompt.Reset();
+            _require = false;
+            _hostWasScene = false;
+            _sawRelease = false;
+            if (!reconnect) return;
+            _mode = Mode.None;
+            _partyId = 0;
+            _host = 0;
+        }
+
+        void NoteScene(PlayerState host, long now)
+        {
+            bool scene = (host.Flags & StateFlags.InCutscene) != 0;
+            if (Cutscenes.Released && !_sawRelease) { _require = true; _requireSince = now; }
+            _sawRelease = Cutscenes.Released;
+            if (_hostWasScene && !scene) { _require = true; _requireSince = now; }
+            _hostWasScene = scene;
+        }
+
+        // After a shared cutscene this game has to be in her mission and beside her.
+        // True: the rest of the tick stays put until that is true.
+        bool RequireAfterScene(PlayerState host, Ped me, ServerLink link, long now)
+        {
+            NoteScene(host, now);
+            if (!_require || (host.Flags & (StateFlags.InCutscene | StateFlags.ScreenFaded)) != 0) return false;
+            bool hostMission = (host.Flags & StateFlags.InMission) != 0;
+            bool enrolled = PossePlay.InMission(true, hostMission, MissionAssist.HasFeed);
+            if (!enrolled && now - _requireSince > PossePlay.ReloadHoldMs) { _require = false; return false; }
+            float dist = me.Position.DistanceTo(CoopScript.ToGame(host.Position));
+            if (PossePlay.Pull(true, dist) && now - _pulled > 4000)
+            {
+                _pulled = now;
+                MoveTo(host);
+                dist = 0f;
+                CoopScript.Log("mission: after the cutscene, brought to her so this game is in the mission");
+            }
+            if (enrolled && dist <= PossePlay.WithHostMetres)
+            {
+                _require = false;
+                CoopScript.Log("mission: in the mission after the cutscene");
+                return false;
+            }
+            if (!enrolled) DrawMust(link.NameOf(_host));
+            return true;
+        }
+
+        static void DrawMust(string host)
+        {
+            GRAPHICS.DRAW_RECT(0.5f, 0.90f, 0.38f, 0.058f, 6, 5, 4, 196, false, false);
+            GRAPHICS.DRAW_RECT(0.5f, 0.874f, 0.38f, 0.002f, 229, 184, 75, 220, false, false);
+            string a = "YOU MUST BE IN THE MISSION";
+            string b = "joining " + (string.IsNullOrEmpty(host) ? "her" : host);
+            Ui.Text(a, Ui.Mid(0.5f, a, 0.20f), 0.880f, 0.20f, Color.FromArgb(240, 229, 184, 75), Ui.TitleFont);
+            Ui.Text(b, Ui.Mid(0.5f, b, 0.16f), 0.906f, 0.16f, Color.FromArgb(235, 242, 242, 242), Ui.TitleFont);
         }
 
         // Next to the host (a couple of metres behind them), on the ground,

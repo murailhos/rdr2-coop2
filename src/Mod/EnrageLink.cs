@@ -21,7 +21,8 @@ namespace RDR2Coop.Mod
         readonly FarEncounter _far = new FarEncounter();
         string[] _panel;
         long _panelUntil;
-        Dictionary<ushort, string> _names = new Dictionary<ushort, string>();
+        Dictionary<ushort, NemesisPlate> _names = new Dictionary<ushort, NemesisPlate>();
+        readonly NameBook _nameBook = new NameBook();
         byte _namesFrom;
 
         public EnrageLink()
@@ -47,16 +48,22 @@ namespace RDR2Coop.Mod
                 int h = handleOf(kv.Key);
                 if (h == 0) continue;
                 var at = Peds.Position(h);
-                if (at.DistanceTo(me) > 30f || !RDR2.Native.ENTITY.IS_ENTITY_ON_SCREEN(h)) continue;
-                DrawTag(kv.Value, at + new RDR2.Math.Vector3(0f, 0f, 1.1f));
+                if (at.DistanceTo(me) > NameTag.Range || !RDR2.Native.ENTITY.IS_ENTITY_ON_SCREEN(h)) continue;
+                DrawTag(kv.Value, at + new RDR2.Math.Vector3(0f, 0f, 1.15f));
             }
         }
 
-        static unsafe void DrawTag(string text, RDR2.Math.Vector3 at)
+        static unsafe void DrawTag(NemesisPlate plate, RDR2.Math.Vector3 at)
         {
             float x = 0f, y = 0f;
             if (!RDR2.Native.GRAPHICS.GET_SCREEN_COORD_FROM_WORLD_COORD(at, &x, &y)) return;
-            Ui.Text(text, x - text.Length * 0.0028f, y, 0.32f, Color.FromArgb(235, 240, 225, 200));   // roughly centred over them
+            string name = plate.Name ?? "";
+            if (name.Length > 0)
+                Ui.Text(name, Ui.Mid(x, name, 0.32f), y, 0.32f, Color.FromArgb(235, 240, 225, 200), Ui.TitleFont);
+            string trait = plate.TraitLine;
+            if (trait.Length == 0) return;
+            // Under the name, in the same $title face enRage uses for its own cards.
+            Ui.Text(trait, Ui.Mid(x, trait, 0.26f), y + 0.018f, 0.26f, Color.FromArgb(230, 196, 168, 120), Ui.TitleFont);
         }
 
         public void Tick(ServerLink link, bool downed, long now)
@@ -95,10 +102,11 @@ namespace RDR2Coop.Mod
                     (AppDomain.CurrentDomain.GetData("rdr2coop.encounterResult") as Action<string, string>)?.Invoke(link.NameOf(from), m.Text);
                     break;
                 case NoticeKind.Names:
-                    _namesFrom = from;
-                    _names = (m.Text ?? "").Split('\n').Where(l => l.Contains("="))
-                        .Select(l => (ok: ushort.TryParse(l.Substring(0, l.IndexOf('=')), out ushort id), id, name: l.Substring(l.IndexOf('=') + 1)))
-                        .Where(t => t.ok).GroupBy(t => t.id).ToDictionary(g => g.Key, g => g.First().name);
+                    if (_nameBook.Add(m.Text, out var ready))
+                    {
+                        _namesFrom = from;
+                        _names = ready;
+                    }
                     break;
                 case NoticeKind.Nemeses when from == link.HostId:
                     _panel = new[] { "Your nemeses (in " + link.NameOf(from) + "'s enRage world)" }.Concat(m.Text.Split('\n')).ToArray();

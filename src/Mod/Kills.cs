@@ -44,7 +44,17 @@ namespace RDR2Coop.Mod
                 if (killer == 0) continue;
                 bool human = PED.IS_PED_HUMAN(ped);
                 uint model = ENTITY.GET_ENTITY_MODEL(ped);
-                if (killer == link.MyId) Stats.Add(human ? "kills.human" : "kills.animal");
+                bool head = false;
+                unsafe
+                {
+                    int bone = 0;
+                    if (human && PED.GET_PED_LAST_DAMAGE_BONE(ped, &bone)) head = bone == PossePlay.HeadBone;
+                }
+                if (killer == link.MyId)
+                {
+                    Stats.Add(human ? "kills.human" : "kills.animal");
+                    if (head) Stats.Add("kills.head");
+                }
                 else
                 {
                     theirs = theirs ?? new Dictionary<byte, List<string>>();

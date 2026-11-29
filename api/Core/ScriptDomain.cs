@@ -177,7 +177,7 @@ namespace RDR2DN
 		// or say which enRage copy is the live one. AppDomain data outlives the scripts' context: a delegate left there
 		// kept the whole old context (both mods) in memory after Insert, and enRage then counted it as another copy
 		// ("two copies of enRage"). The next scripts set them again.
-		static readonly string[] SharedKeys = { "rdr2coop.nameOf", "rdr2coop.encounterResult", "rdr2coop.nemesesFor", "enRAGE.active" };
+		static readonly string[] SharedKeys = { "rdr2coop.nameOf", "rdr2coop.tagOf", "rdr2coop.encounterResult", "rdr2coop.nemesesFor", "enRAGE.active" };
 
 		static void ClearShared()
 		{

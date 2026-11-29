@@ -29,6 +29,9 @@ namespace RDR2Coop.Net
         Cower = 3,
         Ragdoll = 4,      // knocked over, falling
         Hogtied = 5,
+        Grappled = 6,     // tackled or held: the copy stays in the hold
+        KnockedOut = 7,   // fistfight knockout: stays down on every screen
+        Struck = 8,       // the owner just punched this ped: the copy flinches
     }
 
     public struct EntityState
@@ -219,7 +222,7 @@ namespace RDR2Coop.Net
         public List<EntityState> Entities;
         public List<VehicleState> Vehicles;
         public List<TrainState> Trains;
-        public const int MaxEntities = 48;
+        public const int MaxEntities = 96;   // story people first, then nearby crowds (a population mod's riders and camps)
         public const int MaxParts = 16;   // more than a full snapshot ever needs
         public const int MaxVehicles = 16;
         public const int MaxTrains = 4;

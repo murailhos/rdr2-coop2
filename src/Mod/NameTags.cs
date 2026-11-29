@@ -1,7 +1,6 @@
-// Partners' names over their heads (0.8.0, Visuals.Names): drawn every frame in the
-// game's font over each partner's stand-in that is on screen within NameTag.Range of
-// you, smaller further away. Not during story cutscenes, nor while the screen is
-// faded (mission transitions, loading, dying).
+// Partners' names over their heads (0.8.0, Visuals.Names): the same face and size as
+// an enRage name card, with honorable or dishonorable under it from their own Arthur.
+// Not during story cutscenes, nor while the screen is faded.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -13,24 +12,25 @@ namespace RDR2Coop.Mod
 {
     static class NameTags
     {
-        static readonly Color Colour = Color.FromArgb(230, 255, 255, 255);
-
-        public static unsafe void Draw(IDictionary<byte, Puppet> puppets, Func<byte, string> nameOf, Vector3 me)
+        public static unsafe void Draw(IDictionary<byte, Puppet> puppets, Func<byte, string> nameOf, Vector3 me, Func<byte, byte> honorOf)
         {
             if (puppets.Count == 0 || MissionProbe.InMissionScene || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) return;
             foreach (var kv in puppets)
             {
                 var p = kv.Value;
                 if (!p.Exists) continue;
-                var at = p.Position + new Vector3(0f, 0f, 1.1f);   // just over their head, on foot or riding
+                var at = p.Position + new Vector3(0f, 0f, 1.15f);   // the same height as an enRage name card
                 float d = at.DistanceTo(me);
                 if (d > NameTag.Range || !ENTITY.IS_ENTITY_ON_SCREEN(p.Handle)) continue;
                 float x = 0f, y = 0f;
                 if (!GRAPHICS.GET_SCREEN_COORD_FROM_WORLD_COORD(at, &x, &y)) continue;
+                if (MissionAssist.CardShown && y < 0.095f) continue;   // the mission card owns the top of the screen
                 string name = NameTag.Clean(nameOf(kv.Key));
-                float scale = NameTag.Scale(d);
-                // Roughly centred over them, sitting on that point (text hangs down from y).
-                Ui.Text(name, x - name.Length * 0.00875f * scale, y - 0.07f * scale, scale, Colour);
+                // $title, the face enRage uses on its name cards. GameFont=No keeps the plain face.
+                Ui.Text(name, Ui.Mid(x, name, 0.32f), y, 0.32f, Color.FromArgb(235, 240, 225, 200), Ui.TitleFont);
+                string trait = HonorTag.Trait(honorOf != null ? honorOf(kv.Key) : (byte)0);
+                if (trait.Length > 0)
+                    Ui.Text(trait, Ui.Mid(x, trait, 0.26f), y + 0.018f, 0.26f, Color.FromArgb(230, 196, 168, 120), Ui.TitleFont);
             }
         }
     }

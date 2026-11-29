@@ -31,7 +31,7 @@ namespace RDR2Coop.Mod
         {
             public string Name; public uint Hash; public MissionTape Tape;
             public readonly Dictionary<int, bool> Watched = new Dictionary<int, bool>();   // entity handle -> dead when last looked at
-            public long LastReadMs;
+            public long LastReadMs, NativesAt;
         }
 
         readonly bool _on, _all;   // _all: [Testing] RecordAllScripts=Yes: every new script, not only story missions
@@ -161,12 +161,11 @@ namespace RDR2Coop.Mod
             if (count <= 0 || !ReadAll(hash, count)) return;   // gone already, or a loader older than 0.9.0-beta.8.4
             string name = _names.TryGetValue(hash, out var known) ? known : "?";
             string tag = $"@{hash:x8} ";
-            var r = new Rec { Name = name, Hash = hash, LastReadMs = now, Tape = new MissionTape(l => Write(tag + l), _maxBytes) };
+            var r = new Rec { Name = name, Hash = hash, LastReadMs = now, NativesAt = now + 15000, Tape = new MissionTape(l => Write(tag + l), _maxBytes) };
             _active.Add(r);
             r.Tape.Start(now, name, hash, size, sp, _buf, count);
-            var nonZero = new List<int>();
-            for (int i = 0; i < count; i++) if (_buf[i] != 0) nonZero.Add(i);
-            if (name != "?") Label(now, r, nonZero, null, 5 * LabelsPerRead);   // other scripts: memory only, no natives on their values
+            // The handles in a script that just started are not safe to ask about.
+            // A checkpoint retry closed both games on that question (mission map, then this).
             CoopScript.Log($"script recording: {(name == "?" ? $"script {hash:X8}" : name)} ({count} of {size} slots)");
         }
 
@@ -176,6 +175,7 @@ namespace RDR2Coop.Mod
             if (count <= 0 || !ReadAll(r.Hash, count)) { End(now, r, count == 0 ? "it stopped" : "reading failed (it was stopping)"); return; }
             var changed = r.Tape.Changes(now, _buf, count);
             if (r.Name == "?") return;   // a script that isn't a story mission: its values aren't asked about (27 Oct: a crash 1 min into recording them)
+            if (now < r.NativesAt || MissionProbe.InMissionScene || MissionProbe.RestartHold || MissionProbe.SceneSettling) return;
             Label(now, r, changed, partnerOf, LabelsPerRead);
             Deaths(now, r, partnerOf);
         }
@@ -190,6 +190,8 @@ namespace RDR2Coop.Mod
         // Changed (or, at the start, non-zero) values that are entities or blips: what they are, once per entity.
         void Label(long now, Rec r, List<int> slots, Func<int, string> partnerOf, int max)
         {
+            // SAL1_INT just ended: these handles are not safe to ask about yet (02:38, NativeCall).
+            if (MissionProbe.SceneSettling) return;
             int me = PLAYER.PLAYER_PED_ID(), n = 0;
             foreach (int i in slots)
             {

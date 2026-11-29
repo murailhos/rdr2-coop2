@@ -1,0 +1,786 @@
+// The host's mission score, the completion card, and a greet, an antagonize or a whistle,
+// on both games. The host never triggers music itself: her mission script already did, and a
+// second trigger would replace that piece. The guest plays the same event name. Nothing here
+// calls the game while a story scene is up or in the few seconds after it.
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+using RDR2;
+using RDR2.Native;
+using RDR2Coop.Net;
+
+namespace RDR2Coop.Mod
+{
+    sealed class PosseSync
+    {
+        const int MusicEveryMs = 1000, MusicAgainMs = 8000, SayGapMs = 1500;
+
+        string _mission;
+        bool _tracking;
+        int _startMs, _startCash, _startHonor, _startKills, _startHeads;
+        int _seq, _musicSeq = -1, _endAt, _snapAt, _sendFailAt;
+        bool _gapFail;
+        string _sent, _playing;
+        long _musicMs = -MusicEveryMs, _sentMs = -MusicAgainMs, _sayMs = -SayGapMs;
+        Vec3? _last;
+        PossePlay.Recap _card;
+        int _cardUntil;
+        PossePlay.Fail _fail;
+        int _failUntil;
+        bool _failPending, _failHeld, _waitHost;
+        readonly HashSet<string> _refused = new HashSet<string>();
+        readonly List<(byte who, int which)> _due = new List<(byte, int)>();
+        uint _greet, _antag, _whistle;
+        long _lipsMs = -1000, _lipsSend = -1000;
+        string _lipsSent;
+        bool _lipsPlayer, _lipsWas, _guestLips;
+        PossePlay.Speaker[] _lips;
+        int _lipsUntil, _lookMs, _mood;
+        bool _moodReady;
+        int _lipsFail;
+        string _caption, _capSent;
+        int _captionUntil, _capSend;
+        uint _capMiss;
+        bool _capAsked, _rideLogged;
+        public bool Heard { get; private set; }   // someone in her mission is speaking right now
+
+        // True for the first moments after her mission card arms. That tick closed her.
+        public bool FreshMission(int ms) => _tracking && unchecked(Environment.TickCount - _startMs) < ms;
+        public bool WaitingOnFail => _waitHost || _failHeld;
+
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll", SetLastError = false)]
+        static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, int size, out int read);
+
+        static readonly Color Gold = Color.FromArgb(240, 229, 184, 75);
+        static readonly Color Paper = Color.FromArgb(235, 242, 242, 242);
+
+        public void Tick(ServerLink link, int myPed, IDictionary<byte, Puppet> puppets, SpeechTap speech, long now)
+        {
+            bool quiet = MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling;
+            string running = MissionProbe.RunningName;
+            if (link.IAmHost)
+            {
+                if (quiet) { _last = null; Heard = false; }
+                else if (running != null)
+                {
+                    if (_failHeld)
+                    {
+                        // The script is back after the fail screen, and the fragile
+                        // frames have already been skipped. This position is the checkpoint.
+                        _failHeld = false;
+                        _startMs = Environment.TickCount;
+                        _rideLogged = false;
+                        _last = null;
+                        SendFail(link, myPed, false);
+                    }
+                    if (_endAt != 0)
+                    {
+                        _endAt = 0;
+                        _gapFail = true;
+                        _sendFailAt = Environment.TickCount + 1000;   // a teleport in this second is the checkpoint
+                        CoopScript.Log("mission reloaded: " + running + " is back, not the end");
+                    }
+                    if (!_tracking) Begin(running);
+                    else if (_mission != null && !running.Equals(_mission, StringComparison.OrdinalIgnoreCase))
+                    {
+                        Finish(link);
+                        Begin(running);
+                    }
+                    _mission = running;
+                    // The first tick after the scene wait closed her three times, on the
+                    // line after this card. No speech, combat or reload natives until
+                    // that tick has been survived.
+                    if (!_rideLogged)
+                    {
+                        _rideLogged = true;
+                        CoopScript.Log("mission tick: past the scene wait");
+                    }
+                    // Asking a ped if it is talking, the moment Lenny's line played,
+                    // closed her. The ride does not do that. Her speakers are sent
+                    // for the whole mission, and the line text is read off Arthur
+                    // only, never off the companion who is speaking. The score cue
+                    // is just the event name, with no combat question.
+                    if (now - _musicMs >= MusicEveryMs)
+                    {
+                        _musicMs = now;
+                        string ev = PossePlay.Music(_mission, MissionProbe.Checkpoint, false, false);
+                        if (ev != null && (ev != _sent || now - _sentMs >= MusicAgainMs))
+                        {
+                            if (ev != _sent) _seq++;
+                            _sent = ev;
+                            _sentMs = now;
+                            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.MusicLine(_seq, ev));
+                        }
+                    }
+                    if (!FreshMission(20000)) WatchSnap(link, myPed);
+                    // Her speakers, from this block: it is the one that kept running
+                    // while the other audio tick never started the listener.
+                    if (!FreshMission(2000) && speech != null) speech.Mission(link);
+                    if (!FreshMission(2000)) ShareLine(link, myPed, now);
+                    else Heard = false;
+                    if (_sendFailAt != 0 && unchecked(Environment.TickCount - _sendFailAt) >= 0)
+                    {
+                        _sendFailAt = 0;
+                        SendFail(link, myPed, _gapFail);
+                        _gapFail = false;
+                    }
+                }
+                else if (_tracking)
+                {
+                    Heard = false;
+                    _last = null;
+                    // The script stopping is the fail screen, not the ending. It stays
+                    // gone while she chooses retry or restart, which is longer than a reload.
+                    if (!_failHeld)
+                    {
+                        _failHeld = true;
+                        SendFail(link, myPed, true);
+                    }
+                }
+            }
+            if (!link.IAmHost && _failPending && !quiet) ApplyFail();
+            if (!quiet && !(link.IAmHost && FreshMission(20000)))
+            {
+                Mouths(link, puppets);
+                Talk(link, myPed, now);
+                for (int i = 0; i < _due.Count; i++)
+                {
+                    Puppet puppet;
+                    if (puppets != null && puppets.TryGetValue(_due[i].who, out puppet) && puppet.Exists) Play(puppet.Handle, _due[i].which);
+                }
+                _due.Clear();
+            }
+            if (_waitHost || (!quiet && _failUntil != 0 && unchecked(Environment.TickCount - _failUntil) < 0)) DrawFail();
+            else if (_failUntil != 0 && unchecked(Environment.TickCount - _failUntil) >= 0) _failUntil = 0;
+            if (!quiet && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0) DrawCard();
+            else if (_cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) >= 0) _cardUntil = 0;
+            if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link)) DrawCaption();
+            else if (_captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) >= 0) { _caption = null; _captionUntil = 0; }
+        }
+
+        public void OnNotice(byte from, string text, ServerLink link)
+        {
+            int seq;
+            string ev;
+            if (PossePlay.TryMusic(text, out seq, out ev))
+            {
+                if (link.IAmHost || from != link.HostId || seq < _musicSeq) return;
+                _musicSeq = seq;
+                if (ev == _playing || MissionProbe.InMissionScene || MissionProbe.SceneSettling) return;
+                AUDIO.PREPARE_MUSIC_EVENT(ev);
+                if (!AUDIO.TRIGGER_MUSIC_EVENT(ev))
+                {
+                    if (_refused.Add(ev)) CoopScript.Log("posse music: " + ev + " is not a piece in this game");
+                    return;
+                }
+                _playing = ev;
+                CoopScript.Log("posse music: " + ev);
+                return;
+            }
+            PossePlay.Recap card;
+            if (PossePlay.TryRecap(text, out card))
+            {
+                if (from != link.HostId || link.IAmHost) return;
+                _card = card;
+                _cardUntil = Environment.TickCount + PossePlay.ShowMs;
+                CoopScript.Log("mission complete: " + card.Mission + " " + card.Rank);
+                return;
+            }
+            PossePlay.Fail fail;
+            if (PossePlay.TryFail(text, out fail))
+            {
+                if (link.IAmHost || from != link.HostId) return;
+                if (!fail.Failed && fail.Checkpoint < 0 && fail.X == 0f && fail.Y == 0f && fail.Z == 0f)
+                {
+                    _waitHost = false;
+                    _failPending = false;
+                    _failUntil = 0;
+                    CoopScript.Log("mission failed: she left the fail screen");
+                    return;
+                }
+                _fail = fail;
+                if (fail.Failed)
+                {
+                    _waitHost = true;
+                    _failPending = false;
+                    CoopScript.Log("mission failed: waiting for her to retry or restart");
+                    return;
+                }
+                _waitHost = false;
+                _failPending = true;
+                _failUntil = Environment.TickCount + PossePlay.ReloadHoldMs;
+                CoopScript.Log("checkpoint: " + fail.Mission + " " + fail.Checkpoint + " at " + fail.X + " " + fail.Y);
+                return;
+            }
+            bool lipsPlayer;
+            PossePlay.Speaker[] lips;
+            if (PossePlay.TryLips(text, out lipsPlayer, out lips))
+            {
+                if (link.IAmHost || from != link.HostId) return;
+                bool talking = lipsPlayer || (lips != null && lips.Length > 0);
+                _lipsPlayer = lipsPlayer;
+                _lips = lips;
+                _lipsUntil = talking ? Environment.TickCount + 1200 : 0;
+                if (talking && !_guestLips) CoopScript.Log("her speech: mouths moving with it");
+                _guestLips = talking;
+                if (!talking) { _caption = null; _captionUntil = 0; }
+                return;
+            }
+            string caption;
+            if (PossePlay.TryCaption(text, out caption))
+            {
+                if (link.IAmHost || from != link.HostId) return;
+                if (caption == _caption) { _captionUntil = Environment.TickCount + 2500; return; }
+                _caption = caption;
+                _captionUntil = Environment.TickCount + 2500;
+                CoopScript.Log("her line: " + caption);
+                return;
+            }
+            int say = PossePlay.ParseSay(text);
+            if (say < 0 || from == link.MyId || _due.Count > 8) return;
+            _due.Add((from, say));
+        }
+
+        public void Clear()
+        {
+            _tracking = false;
+            _mission = null;
+            _sent = null;
+            _playing = null;
+            _cardUntil = 0;
+            _failUntil = 0;
+            _failPending = false;
+            _failHeld = false;
+            _waitHost = false;
+            _musicSeq = -1;
+            _endAt = 0;
+            _sendFailAt = 0;
+            _gapFail = false;
+            _last = null;
+            _due.Clear();
+            _lipsSent = null;
+            _lipsPlayer = false;
+            _lipsWas = false;
+            _guestLips = false;
+            _lips = null;
+            _lipsUntil = 0;
+            _caption = null;
+            _capSent = null;
+            _captionUntil = 0;
+            _capAsked = false;
+            _rideLogged = false;
+            Heard = false;
+        }
+
+        // Arthur's line, or the one companion who is speaking. The text is the
+        // subtitle the guest draws.
+        void ShareLine(ServerLink link, int myPed, long now)
+        {
+            if (now - _lipsMs < 400 || myPed == 0) return;
+            _lipsMs = now;
+            string cap = null;
+            try
+            {
+                if (AUDIO.IS_ANY_SPEECH_PLAYING(myPed)) cap = CaptionOf(myPed, true);
+                if (cap == null)
+                {
+                    int other = SpeakingNear(myPed);
+                    if (other != 0) cap = CaptionOf(other, false);
+                }
+            }
+            catch (Exception) { cap = null; }
+            if (cap == null) return;
+            ShareCaption(link, cap, true, now);
+        }
+
+        // One companion who is actually speaking. Not a sweep of every ped in
+        // the conversation: that sweep closed her.
+        static int SpeakingNear(int myPed)
+        {
+            var me = ENTITY.GET_ENTITY_COORDS(myPed, true, false);
+            var list = EntityScan.Peds(new[] { me }, 30f);
+            int seen = 0;
+            for (int i = 0; i < list.Count && seen < 6; i++)
+            {
+                int h = list[i];
+                if (h == 0 || h == myPed || ENTITY.IS_ENTITY_DEAD(h)) continue;
+                seen++;
+                if (AUDIO.IS_ANY_SPEECH_PLAYING(h)) return h;
+            }
+            return 0;
+        }
+
+        // Her mission plays the line on her peds. The playing line's hash is the subtitle,
+        // sent as "cap ...". Mouths move for the same stretch. Nothing here runs during a scene.
+        void ShareLips(ServerLink link, int myPed, long now)
+        {
+            if (now - _lipsMs < 400) return;
+            _lipsMs = now;
+            try
+            {
+                bool player = myPed != 0 && Talking(myPed);
+                // The first seconds after the scene are when her game closed. Mouths
+                // still go out. The line lookup and the audio listener wait.
+                bool cooled = !FreshMission(15000);
+                var who = new List<PossePlay.Speaker>();
+                string cap = null;
+                if (myPed != 0)
+                {
+                    var me = ENTITY.GET_ENTITY_COORDS(myPed, true, false);
+                    var list = EntityScan.Peds(new[] { me }, 40f);
+                    int seen = 0;
+                    foreach (int h in list)
+                    {
+                        if (seen++ >= 16) break;
+                        if (h == 0 || h == myPed || !Talking(h) || ENTITY.IS_ENTITY_DEAD(h)) continue;
+                        var p = ENTITY.GET_ENTITY_COORDS(h, true, false);
+                        who.Add(new PossePlay.Speaker { Model = ENTITY.GET_ENTITY_MODEL(h), X = p.X, Y = p.Y, Z = p.Z });
+                        if (cooled && cap == null && Speaking(h)) cap = CaptionOf(h, false);
+                        if (who.Count >= PossePlay.LipsMax) break;
+                    }
+                }
+                if (cooled && cap == null && myPed != 0 && Speaking(myPed)) cap = CaptionOf(myPed, true);
+                bool talking = player || who.Count > 0;
+                Heard = talking && cooled;
+                if (talking && cap == null)
+                {
+                    if (_capMiss == 1) CoopScript.Log("caption: the playing line has no subtitle text");
+                    if (_capMiss < 2) _capMiss++;
+                }
+                else _capMiss = 0;
+                ShareCaption(link, cap, talking, now);
+                string line = PossePlay.LipsLine(player, who.ToArray());
+                if (!talking)
+                {
+                    if (_lipsSent == "lips 0 0") return;
+                    _lipsSent = "lips 0 0";
+                    _lipsWas = false;
+                    link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, _lipsSent);
+                    return;
+                }
+                if (line == _lipsSent && now - _lipsSend < 500) return;
+                _lipsSent = line;
+                _lipsSend = now;
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+                if (!_lipsWas) CoopScript.Log(player ? "mission speech: arthur is talking" : "mission speech: a companion is talking");
+                _lipsWas = true;
+            }
+            catch (Exception ex)
+            {
+                if (_lipsFail++ == 0) CoopScript.Log("speech share failed: " + ex.Message);
+            }
+        }
+
+        void ShareCaption(ServerLink link, string cap, bool talking, long now)
+        {
+            if (!talking || cap == null)
+            {
+                _capSent = null;
+                return;
+            }
+            if (cap == _capSent && now - _capSend < 1500) return;
+            _capSent = cap;
+            _capSend = (int)now;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, cap);
+            CoopScript.Log("caption: " + cap);
+        }
+
+        // A line is actually playing, not merely a conversation that has not started a sentence.
+        static bool Speaking(int ped)
+        {
+            return AUDIO.IS_ANY_SPEECH_PLAYING(ped) || AUDIO.IS_SCRIPTED_SPEECH_PLAYING((ulong)ped);
+        }
+
+        // The hash of the line this ped is speaking, then the subtitle that hash names.
+        // The character-name natives are not used: a null string from one of them closed her.
+        // The label pointer is copied with a checked read, so a missing label is skipped.
+        unsafe string CaptionOf(int ped, bool player)
+        {
+            if (!_capAsked)
+            {
+                _capAsked = true;
+                CoopScript.Log("caption: reading the playing line");
+            }
+            ulong raw = SpeechValue(0x4A98E228A936DBCC, ped);
+            ulong alt = raw == 0 ? SpeechValue(0x6BFFB7C276866996, ped) : 0;
+            string text = Words(raw) ?? Words(alt);
+            string resolved = text != null && PossePlay.IsLabelKey(text) ? ResolveLabel(text) : null;
+            text = PossePlay.Spoken(text, resolved);
+            if (text == null)
+            {
+                if (_capMiss == 0) CoopScript.Log("caption: the line has no subtitle text (" + raw.ToString("X") + " " + alt.ToString("X") + ")");
+                if (_capMiss < 3) _capMiss++;
+                return null;
+            }
+            if (text.StartsWith("cap ")) text = text.Substring(4);
+            _capMiss = 0;
+            string who = CastName(ped, player);
+            if (who.Length > 0 && text.IndexOf(':') < 0) text = who + ": " + text;
+            return PossePlay.CaptionLine(text);
+        }
+
+        static unsafe ulong SpeechValue(ulong hash, int ped)
+        {
+            try
+            {
+                ulong* ret = RDR2DN.NativeFunc.Invoke(hash, (ulong)ped);
+                return ret == null ? 0 : *ret;
+            }
+            catch (Exception) { return 0; }
+        }
+
+        // The speech native returns either a label hash or the text itself.
+        static string Words(ulong raw)
+        {
+            if (raw == 0) return null;
+            if (raw > 0x100000000UL)
+            {
+                string direct = ReadCString(unchecked((long)raw));
+                if (Sentence(direct)) return direct;
+            }
+            string known = HashText((uint)raw);
+            if (Sentence(known)) return known;
+            string label = LabelOf((uint)raw);
+            return Sentence(label) ? label : null;
+        }
+
+        static string HashText(uint hash)
+        {
+            try { return HUD.GET_STRING_FROM_HASH_KEY(hash); }
+            catch (Exception) { return null; }
+        }
+
+        static bool Sentence(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length < 2 || s == "NULL") return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '~' || c == '<' || c == '>') continue;
+                if (char.IsLetter(c)) return true;
+            }
+            return false;
+        }
+
+        static unsafe string ReadCString(long p)
+        {
+            if (p < 0x10000 || p > 0x7FFFFFFFFFFFL) return null;
+            var buf = new byte[200];
+            int n;
+            if (!ReadProcessMemory(GetCurrentProcess(), new IntPtr(p), buf, buf.Length, out n) || n < 2) return null;
+            int len = 0;
+            while (len < n && buf[len] != 0)
+            {
+                byte c = buf[len];
+                if (c < 32 && c != 9) return null;
+                len++;
+            }
+            if (len < 2) return null;
+            return Encoding.UTF8.GetString(buf, 0, len);
+        }
+
+        static string ResolveLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return null;
+            try
+            {
+                string line = HUD.GET_FILENAME_FOR_AUDIO_CONVERSATION(label);
+                if (!string.IsNullOrEmpty(line) && line != "NULL" && !PossePlay.IsLabelKey(line)) return line;
+            }
+            catch (Exception) { }
+            return null;
+        }
+
+        static unsafe string LabelOf(uint hash)
+        {
+            ulong* ret;
+            try { ret = RDR2DN.NativeFunc.Invoke(0xBD5DD5EAE2B6CE14, (ulong)hash); }
+            catch (Exception) { return null; }
+            if (ret == null) return null;
+            return ReadCString(unchecked((long)(*ret)));
+        }
+
+        static string CastName(int ped, bool player)
+        {
+            if (player) return "Arthur";
+            uint model = ENTITY.GET_ENTITY_MODEL(ped);
+            if (model == 0) return "";
+            if (model == MISC.GET_HASH_KEY("CS_Lenny") || model == MISC.GET_HASH_KEY("Lenny")) return "Lenny";
+            if (model == MISC.GET_HASH_KEY("CS_Dutch") || model == MISC.GET_HASH_KEY("Dutch")) return "Dutch";
+            if (model == MISC.GET_HASH_KEY("CS_MollyOshea") || model == MISC.GET_HASH_KEY("MollyOshea")) return "Molly";
+            return "";
+        }
+
+        static bool ShowCaption(ServerLink link)
+        {
+            if (link == null || !link.IAmHost) return true;
+            try { return !HUD.IS_SUBTITLE_PREFERENCE_SWITCHED_ON(); }
+            catch (Exception) { return true; }
+        }
+
+        void DrawCaption()
+        {
+            string text = _caption;
+            if (string.IsNullOrEmpty(text)) return;
+            float scale = text.Length > 80 ? 0.26f : 0.32f;
+            float half = text.Length * scale * 0.0064f;
+            if (half > 0.44f) half = 0.44f;
+            GRAPHICS.DRAW_RECT(0.5f, 0.90f, half * 2f + 0.04f, 0.038f, 0, 0, 0, 170, false, false);
+            Ui.Text(text, Ui.Mid(0.5f, text, scale), 0.886f, scale, Color.FromArgb(240, 242, 242, 242), Ui.BodyFont);
+        }
+
+        static bool Talking(int ped)
+        {
+            if (AUDIO.IS_ANY_SPEECH_PLAYING(ped)) return true;
+            if (AUDIO.IS_SCRIPTED_SPEECH_PLAYING((ulong)ped)) return true;
+            return AUDIO._IS_PED_IN_ANY_CONVERSATION(ped, false);
+        }
+
+        void Mouths(ServerLink link, IDictionary<byte, Puppet> puppets)
+        {
+            if (link.IAmHost || _lipsUntil == 0 || unchecked(Environment.TickCount - _lipsUntil) >= 0) return;
+            try
+            {
+                if (!_moodReady)
+                {
+                    _mood = (int)MISC.GET_HASH_KEY("MoodTalking");
+                    _moodReady = true;
+                }
+                int arthur = 0;
+                if (_lipsPlayer && puppets != null && puppets.TryGetValue(link.HostId, out var hp) && hp.Exists)
+                {
+                    arthur = hp.Handle;
+                    PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(arthur, (uint)_mood, 6);
+                }
+                int other = 0;
+                if (_lips != null)
+                {
+                    for (int i = 0; i < _lips.Length; i++)
+                    {
+                        int ped = Near(_lips[i]);
+                        if (ped == 0) continue;
+                        PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(ped, (uint)_mood, 6);
+                        if (other == 0) other = ped;
+                    }
+                }
+                if (arthur != 0 && other != 0 && unchecked(Environment.TickCount - _lookMs) > 1500)
+                {
+                    _lookMs = Environment.TickCount;
+                    TASK.TASK_LOOK_AT_ENTITY(arthur, other, 2000, 0, 2, 0);
+                    TASK.TASK_LOOK_AT_ENTITY(other, arthur, 2000, 0, 2, 0);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (_lipsFail++ == 0) CoopScript.Log("speech mouths failed: " + ex.Message);
+            }
+        }
+
+        static int Near(PossePlay.Speaker s)
+        {
+            var at = new RDR2.Math.Vector3(s.X, s.Y, s.Z);
+            var list = EntityScan.Peds(new[] { at }, 15f);
+            int best = 0;
+            float bestD = 15f;
+            foreach (int h in list)
+            {
+                if (h == 0 || !ENTITY.DOES_ENTITY_EXIST(h) || ENTITY.GET_ENTITY_MODEL(h) != s.Model) continue;
+                var p = ENTITY.GET_ENTITY_COORDS(h, true, false);
+                float dx = p.X - at.X, dy = p.Y - at.Y, dz = p.Z - at.Z;
+                float d = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                if (d < bestD) { bestD = d; best = h; }
+            }
+            return best;
+        }
+
+        void WatchSnap(ServerLink link, int ped)
+        {
+            if (ped == 0) return;
+            var p = Game.Player.Character.Position;
+            var here = new Vec3(p.X, p.Y, p.Z);
+            if (_last.HasValue && PossePlay.IsReload(Vec3.Distance(_last.Value, here)) && unchecked(Environment.TickCount - _snapAt) >= 0)
+            {
+                _sendFailAt = 0;
+                SendFail(link, ped, _gapFail || ENTITY.IS_ENTITY_DEAD(ped));
+                _gapFail = false;
+            }
+            _last = here;
+        }
+
+        void SendFail(ServerLink link, int ped, bool failed)
+        {
+            _snapAt = Environment.TickCount + PossePlay.ReloadHoldMs;
+            int handle = ped != 0 ? ped : Game.Player.Character.Handle;
+            var p = Game.Player.Character.Position;
+            float h = ENTITY.GET_ENTITY_HEADING(handle);
+            string line = PossePlay.FailLine(failed, _mission, MissionProbe.Checkpoint, p.X, p.Y, p.Z, h);
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+            _fail = new PossePlay.Fail { Failed = failed, Mission = _mission, Checkpoint = MissionProbe.Checkpoint, X = p.X, Y = p.Y, Z = p.Z, Heading = h };
+            _failUntil = Environment.TickCount + PossePlay.ReloadHoldMs;
+            CoopScript.Log((failed ? "mission failed" : "checkpoint") + ": guests reload at " + p.X + " " + p.Y);
+        }
+
+        void ApplyFail()
+        {
+            _failPending = false;
+            var f = _fail;
+            if (f.X == 0f && f.Y == 0f && f.Z == 0f) return;
+            var host = new PlayerState { Position = new Vec3(f.X, f.Y, f.Z), Heading = f.Heading };
+            MissionParty.MoveTo(host);
+            CoopScript.Log("reloaded beside her checkpoint");
+        }
+
+        void Begin(string mission)
+        {
+            _tracking = true;
+            _mission = mission;
+            _startMs = Environment.TickCount;
+            _startCash = MONEY._MONEY_GET_CASH_BALANCE();
+            _startHonor = MissionProbe.GInt(HonorTag.Global);
+            _startKills = Stats.Get("kills.human");
+            _startHeads = Stats.Get("kills.head");
+            _sent = null;
+            CoopScript.Log("mission card armed: " + mission);
+        }
+
+        void Finish(ServerLink link)
+        {
+            _tracking = false;
+            int seconds = _startMs == 0 ? 0 : Math.Max(0, (Environment.TickCount - _startMs) / 1000);
+            int cents = MONEY._MONEY_GET_CASH_BALANCE() - _startCash;
+            int honor = MissionProbe.GInt(HonorTag.Global) - _startHonor;
+            int kills = Math.Max(0, Stats.Get("kills.human") - _startKills);
+            int heads = Math.Max(0, Math.Min(kills, Stats.Get("kills.head") - _startHeads));
+            var card = new PossePlay.Recap
+            {
+                Mission = _mission,
+                Seconds = seconds,
+                Cents = cents,
+                Honor = honor,
+                Kills = kills,
+                Heads = heads,
+                Rank = PossePlay.Rank(seconds, heads),
+            };
+            _card = card;
+            _cardUntil = Environment.TickCount + PossePlay.ShowMs;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.RecapLine(card));
+            string stop = PossePlay.Music(_mission, 0, false, true);
+            if (stop != null)
+            {
+                _seq++;
+                _sent = stop;
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.MusicLine(_seq, stop));
+            }
+            CoopScript.Log("mission complete: " + card.Mission + " " + card.Rank + " " + seconds + "s");
+        }
+
+        void Talk(ServerLink link, int myPed, long now)
+        {
+            if (myPed == 0 || ENTITY.IS_ENTITY_DEAD(myPed)) return;
+            if (_greet == 0)
+            {
+                _greet = MISC.GET_HASH_KEY("INPUT_INTERACT_LOCKON_POS");
+                _antag = MISC.GET_HASH_KEY("INPUT_INTERACT_LOCKON_NEG");
+                _whistle = MISC.GET_HASH_KEY("INPUT_WHISTLE");
+            }
+            int which = -1;
+            if (_greet != 0 && Pressed(_greet)) which = 0;
+            else if (_antag != 0 && Pressed(_antag)) which = 1;
+            else if (_whistle != 0 && Pressed(_whistle)) which = 2;
+            if (which < 0 || unchecked((int)now - (int)_sayMs) < SayGapMs) return;
+            _sayMs = now;
+            string line = PossePlay.SayLine(which);
+            if (line == null) return;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+            CoopScript.Log(which == 2 ? "whistle sent" : "voice sent: " + PossePlay.Talk[which]);
+        }
+
+        static bool Pressed(uint control) =>
+            PAD.IS_CONTROL_JUST_PRESSED(0, control) || PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0, control);
+
+        static void Play(int ped, int which)
+        {
+            if (which == 2)
+            {
+                TASK.TASK_WHISTLE_ANIM(ped, 0, 0);   // WHISTLE_MAIN
+                return;
+            }
+            if (which < 0 || which >= PossePlay.Talk.Length) return;
+            Speak(ped, PossePlay.Talk[which]);
+        }
+
+        // ScriptedSpeechParams is 8 slots of 8 bytes (0x40). The line is read during the call.
+        static unsafe void Speak(int ped, string line)
+        {
+            if (ped == 0 || string.IsNullOrEmpty(line)) return;
+            if (!AUDIO.DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, line, false)) return;
+            IntPtr a = Marshal.StringToHGlobalAnsi(line);
+            try
+            {
+                ulong* p = stackalloc ulong[8];
+                p[0] = (ulong)a.ToInt64();
+                p[1] = 0;
+                p[2] = 1;
+                p[3] = MISC.GET_HASH_KEY("SPEECH_PARAMS_FORCE");
+                p[4] = 0;
+                p[5] = 1;
+                p[6] = 1;
+                p[7] = 1;
+                AUDIO.PLAY_PED_AMBIENT_SPEECH_NATIVE(ped, p);
+            }
+            finally { Marshal.FreeHGlobal(a); }
+        }
+
+        void DrawCard()
+        {
+            var c = _card;
+            GRAPHICS.DRAW_RECT(0.5f, 0.20f, 0.40f, 0.15f, 6, 5, 4, 188, false, false);
+            GRAPHICS.DRAW_RECT(0.5f, 0.128f, 0.40f, 0.0025f, 229, 184, 75, 220, false, false);
+            string head = "MISSION COMPLETE";
+            Ui.Text(head, Ui.Mid(0.5f, head, 0.22f), 0.138f, 0.22f, Gold, Ui.TitleFont);
+            string name = (string.IsNullOrEmpty(c.Mission) ? "STORY" : c.Mission) + "   " + c.Rank;
+            Ui.Text(name, Ui.Mid(0.5f, name, 0.20f), 0.168f, 0.20f, Paper, Ui.TitleFont);
+            int s = c.Seconds < 0 ? 0 : c.Seconds;
+            string clock = (s / 60).ToString() + ":" + (s % 60).ToString("00");
+            string money = (c.Cents < 0 ? "-$" : "$") + (Math.Abs(c.Cents) / 100.0).ToString("0.00");
+            string honor = (c.Honor > 0 ? "+" : "") + c.Honor.ToString();
+            string row = clock + "    " + money + "    HONOR " + honor;
+            Ui.Text(row, Ui.Mid(0.5f, row, 0.18f), 0.198f, 0.18f, Paper, Ui.TitleFont);
+            string shots = c.Kills.ToString() + " KILLS    " + c.Heads.ToString() + " HEADSHOTS";
+            Ui.Text(shots, Ui.Mid(0.5f, shots, 0.18f), 0.224f, 0.18f, Gold, Ui.TitleFont);
+        }
+
+        // Called while the rest of the tick is held. No game natives: the frame a
+        // story script starts or stops is what closed both games.
+        public void Hold(ServerLink link, int _)
+        {
+            if (link == null) return;
+            if (link.IAmHost && _tracking && MissionProbe.RunningName == null && !_failHeld)
+            {
+                _failHeld = true;
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.FailLine(true, _mission, MissionProbe.Checkpoint, 0f, 0f, 0f, 0f));
+                CoopScript.Log("mission failed: waiting for her to retry or restart");
+            }
+            if (_waitHost) DrawFail();
+        }
+
+        void DrawFail()
+        {
+            var f = _fail;
+            bool wait = _waitHost && f.Failed;
+            GRAPHICS.DRAW_RECT(0.5f, 0.20f, 0.46f, wait ? 0.145f : 0.11f, 28, 8, 6, 200, false, false);
+            GRAPHICS.DRAW_RECT(0.5f, wait ? 0.131f : 0.148f, 0.46f, 0.0025f, 196, 96, 84, 230, false, false);
+            string head = wait || f.Failed ? "MISSION FAILED" : "CHECKPOINT";
+            Ui.Text(head, Ui.Mid(0.5f, head, 0.24f), wait ? 0.142f : 0.158f, 0.24f, Color.FromArgb(235, 242, 220, 200), Ui.TitleFont);
+            string sub = wait ? "WAIT FOR THE HOST" : (string.IsNullOrEmpty(f.Mission) ? "STORY" : f.Mission);
+            Ui.Text(sub, Ui.Mid(0.5f, sub, 0.18f), wait ? 0.176f : 0.192f, 0.18f, Paper, Ui.TitleFont);
+            string row = wait ? "retry the checkpoint or restart the mission" : "RELOADING TOGETHER";
+            Ui.Text(row, Ui.Mid(0.5f, row, 0.16f), wait ? 0.206f : 0.218f, wait ? 0.16f : 0.18f, Gold, Ui.TitleFont);
+        }
+    }
+}

@@ -24,7 +24,11 @@ namespace RDR2Coop.Mod
             public int LastShots = -1;
             public long KillSentMs;      // we killed this copy (fists, a finishing move, anything): when the owner was told
             public bool KillPending;     // ... and the hit loop still has to tell them
-            public bool KnockoutLogged;
+            public bool KnockoutSent;
+            public bool GrappleSent;
+            public long StrikeMs;
+            public bool Targetable;
+            public bool TargetLogged;
             public long BusyUntilMs;
             public bool Standing;
             public int Blip;
@@ -159,6 +163,8 @@ namespace RDR2Coop.Mod
             foreach (var id in _mirrors.Keys.Where(id => !seen.Contains(id)).ToList()) Remove(id);
 
             int me = PLAYER.PLAYER_PED_ID();
+            int melee = me != 0 ? PED.GET_MELEE_TARGET_FOR_PED(me) : 0;
+            bool swinging = me != 0 && (PED.IS_PED_PERFORMING_MELEE_ACTION(me, 1, 0) || PED.IS_PED_IN_MELEE_COMBAT(me));
             foreach (var kv in _mirrors)
             {
                 if (!Peds.Exists(kv.Value.Ped)) continue;
@@ -174,15 +180,44 @@ namespace RDR2Coop.Mod
                     continue;
                 }
                 if (ENTITY.IS_ENTITY_DEAD(kv.Value.Ped) || kv.Value.Guarded == true) continue;
-                if (!kv.Value.KnockoutLogged && PED.IS_PED_INCAPACITATED(kv.Value.Ped))
+                bool incap = PED.IS_PED_INCAPACITATED(kv.Value.Ped);
+                bool grappled = PED.GET_PED_IS_BEING_GRAPPLED(kv.Value.Ped) && PED._GET_PED_GRAPPLER(kv.Value.Ped) == me;
+                var brawl = Brawl.Notice(incap, grappled, kv.Value.KnockoutSent, kv.Value.GrappleSent);
+                if (brawl == Brawl.Kind.Knockout)
                 {
-                    kv.Value.KnockoutLogged = true;   // diagnostics: knockouts aren't relayed (yet)
-                    CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) knocked out in our game; the owner's NPC isn't told about knockouts");
+                    kv.Value.KnockoutSent = true;
+                    link.SendAction(owner, ActionKind.Knockout, kv.Key);
+                    CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) knocked out by us: told {owner}'s game");
+                }
+                else if (brawl == Brawl.Kind.Grapple)
+                {
+                    kv.Value.GrappleSent = true;
+                    link.SendAction(owner, ActionKind.Grapple, kv.Key);
+                    CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) grappled by us: told {owner}'s game");
                 }
                 int damage = Peds.TakeTrapped(kv.Value.Ped, me, 0, out int bone);
+                bool fists = false;
+                if (BrawlStrike.Swing(true, melee == kv.Value.Ped, swinging,
+                        ENTITY.HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(kv.Value.Ped, me, true, true),
+                        damage, now, kv.Value.StrikeMs))
+                {
+                    fists = true;
+                    damage = BrawlStrike.FistDamage;
+                    bone = 0;
+                    kv.Value.StrikeMs = now;
+                    ENTITY.CLEAR_ENTITY_LAST_DAMAGE_ENTITY(kv.Value.Ped);
+                }
                 if (damage > 0)
                 {
-                    link.SendHit(owner, kv.Key, (short)Math.Min(damage, Hit.MaxDamage), bone, Peds.CurrentWeapon(me));   // more is dropped as a bad packet
+                    uint weapon = fists ? 0 : Peds.CurrentWeapon(me);
+                    int react = HitReact.ReactionMs(fists || BrawlStrike.Fists(weapon, MISC.GET_HASH_KEY("WEAPON_UNARMED")), damage);
+                    if (react > 0 && !grappled)
+                    {
+                        AUDIO.PLAY_PAIN(kv.Value.Ped, react >= 300 ? 8 : 1, 1f, false, false);
+                        if (react >= 300) PED.SET_PED_TO_RAGDOLL(kv.Value.Ped, react, react, 0, false, false, null);
+                        kv.Value.BusyUntilMs = now + react;
+                    }
+                    link.SendHit(owner, kv.Key, (short)Math.Min(damage, Hit.MaxDamage), bone, weapon);   // more is dropped as a bad packet
                     if (now - _hitLogMs > 1000) { _hitLogMs = now; CoopScript.Log($"hit sent to {owner}'s game: copy {kv.Key}, damage {damage}"); }
                 }
             }
@@ -196,7 +231,7 @@ namespace RDR2Coop.Mod
             PED.REVIVE_INJURED_PED(m.Ped);
             if (ENTITY.IS_ENTITY_DEAD(m.Ped)) return false;
             TASK.CLEAR_PED_TASKS_IMMEDIATELY(m.Ped, false, true);
-            m.KillSentMs = 0; m.KillPending = false; m.LastTaskMs = 0; m.Guarded = null; m.KnockoutLogged = false;
+            m.KillSentMs = 0; m.KillPending = false; m.LastTaskMs = 0; m.Guarded = null; m.KnockoutSent = false; m.GrappleSent = false; m.Targetable = false;
             return true;
         }
 
@@ -268,6 +303,41 @@ namespace RDR2Coop.Mod
                 EnsureGroups();
                 PED.SET_PED_RELATIONSHIP_GROUP_HASH(m.Ped, group == 1 ? _hostileGroup : _neutralGroup);
                 m.Group = group;
+            }
+            // Online lets you lock onto camp, strangers and enemies. Allies stay
+            // invincible when the mission is guarding them, so the lock does not kill them.
+            // The flags are put back every tick: a spawned ped loses the aim lock on its own.
+            bool canLock = !e.Dead;
+            if (canLock)
+            {
+                int me = PLAYER.PLAYER_PED_ID();
+                if (me != 0 && ENTITY.GET_ENTITY_COORDS(me, true, false).DistanceTo(CoopScript.ToGame(e.Position)) < 45f)
+                {
+                    bool ally = (e.Flags & (EntityFlags.Protected | EntityFlags.PlayerHorse)) != 0;
+                    Puppet.AllowWorldLock(m.Ped, ally);
+                    if (!ally)
+                    {
+                        PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(m.Ped, false);
+                        PED.SET_PED_CAN_RAGDOLL(m.Ped, true);
+                        ENTITY.SET_ENTITY_CAN_BE_DAMAGED(m.Ped, true);
+                    }
+                    string who = GangNames.From(e.Model);
+                    if (who != null) PED._SET_PED_PROMPT_NAME(m.Ped, who);
+                }
+            }
+            else if (m.Targetable)
+            {
+                PED.SET_PED_CAN_BE_TARGETTED(m.Ped, false);
+                PED.SET_PED_CAN_BE_TARGETTED_BY_PLAYER(m.Ped, PLAYER.PLAYER_ID(), false);
+            }
+            if (canLock != m.Targetable)
+            {
+                m.Targetable = canLock;
+                if (canLock && !m.TargetLogged && (MissionProbe.StoryMission || (e.Flags & EntityFlags.Blipped) != 0))
+                {
+                    m.TargetLogged = true;
+                    CoopScript.Log($"mission combat: copy {e.Id} ({e.Model:X8}) can be locked onto");
+                }
             }
 
             bool hostile = (e.Flags & EntityFlags.Hostile) != 0;
@@ -342,6 +412,27 @@ namespace RDR2Coop.Mod
             }
             if (now < m.BusyUntilMs || seated) return;   // let the shots finish; seated peds ride along
             if (ActOut(m, e, now)) return;
+
+            // A fistfight in the owner's game: swing here too, without hurting this player.
+            if (BrawlStrike.ShowFight(e.Dead, e.Aim, e.Action == EntityAction.Struck) && e.Action == EntityAction.None
+                && (e.Flags & EntityFlags.Shooting) == 0)
+            {
+                int who = e.Aim == _myId ? PLAYER.PLAYER_PED_ID()
+                    : puppets != null && puppets.TryGetValue(e.Aim, out var fighter) && fighter.Exists ? fighter.Handle : 0;
+                if (who == 0) { /* aim is at someone this game does not have: keep walking */ }
+                else
+                {
+                    if (now - m.LastTaskMs > 800)
+                    {
+                        m.LastTaskMs = now;
+                        m.Standing = false;
+                        PED.SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER(m.Ped, 0f);
+                        PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(m.Ped, false);
+                        TASK.TASK_COMBAT_PED(m.Ped, who, 0, 16);
+                    }
+                    return;
+                }
+            }
 
             // Between shots: aim at whoever the owner says they fight.
             if ((e.Flags & EntityFlags.Shooting) != 0 && e.Aim != 0 && e.Velocity.Length < 1f)
@@ -559,15 +650,12 @@ namespace RDR2Coop.Mod
         // off the ground: our own seat or prop of any kind right there if there is one, else standing on the ground.
         internal static void PlayScenario(int ped, uint scenario, Vector3 at, float heading)
         {
-            var ground = OnGround(at);
-            if (at.Z - ground.Z > 0.4f)
+            // A chair or a tent floor sits above the terrain probe. Dropping the ped to the
+            // ground and skipping the scene left the camp standing in a pile while the host's
+            // people were still sitting. Use the seat if one is here; otherwise play it where she is.
+            if (TASK.DOES_SCENARIO_EXIST_IN_AREA(at, 1.5f, true, 0, false))
             {
-                if (TASK.DOES_SCENARIO_EXIST_IN_AREA(at, 1.0f, true, 0, false))
-                {
-                    TASK.TASK_USE_NEAREST_SCENARIO_TO_COORD_WARP(ped, at, 1.0f, -1, true, false, false, false);
-                    return;
-                }
-                ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, ground, heading, false, false, false);
+                TASK.TASK_USE_NEAREST_SCENARIO_TO_COORD_WARP(ped, at, 1.5f, -1, true, false, false, false);
                 return;
             }
             ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, at, heading, false, false, false);
@@ -692,14 +780,42 @@ namespace RDR2Coop.Mod
             switch (action)
             {
                 case EntityAction.Scenario:
-                    if (!changed) break;
+                    bool drifted = !changed && now - m.LastTaskMs >= 4000 && Peds.Position(m.Ped).DistanceTo(at) >= 2.5f;
+                    if (!changed && !drifted) break;
+                    if (drifted) TASK.CLEAR_PED_TASKS(m.Ped, false, false);
                     PlayScenario(m.Ped, scenario, at, e.Heading);
+                    m.LastTaskMs = now;
                     break;
                 case EntityAction.HandsUp:
                     if (changed) TASK.TASK_HANDS_UP(m.Ped, -1, 0, -1, false);
                     break;
                 case EntityAction.Cower:
                     if (changed) TASK.TASK_COWER(m.Ped, -1, 0, null);
+                    break;
+                case EntityAction.KnockedOut:
+                    if (changed || (now - m.LastTaskMs > 1500 && !PED.IS_PED_INCAPACITATED(m.Ped) && !PED.IS_PED_RAGDOLL(m.Ped)))
+                    {
+                        m.LastTaskMs = now;
+                        TASK.TASK_KNOCKED_OUT(m.Ped, 0f, false);
+                    }
+                    if (Peds.Position(m.Ped).DistanceTo(at) > 2f)
+                        ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
+                    break;
+                case EntityAction.Struck:
+                    if (changed || now - m.LastTaskMs > 400)
+                    {
+                        m.LastTaskMs = now;
+                        AUDIO.PLAY_PAIN(m.Ped, 8, 1f, false, false);
+                        PED.SET_PED_TO_RAGDOLL(m.Ped, 450, 450, 0, false, false, null);
+                    }
+                    break;
+                case EntityAction.Grappled:
+                    if (now - m.LastTaskMs < 500) break;
+                    m.LastTaskMs = now;
+                    if (Peds.Position(m.Ped).DistanceTo(at) > 1.5f)
+                        ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
+                    if (!PED.GET_PED_IS_BEING_GRAPPLED(m.Ped))
+                        PED.SET_PED_TO_RAGDOLL(m.Ped, 800, 800, 0, false, false, null);
                     break;
                 default:   // knocked over or hogtied: limp, where the owner's lies
                     if (now - m.LastTaskMs < 800) break;
@@ -802,6 +918,9 @@ namespace RDR2Coop.Mod
             foreach (int h in EntityScan.Peds(new[] { mePos }, ClearRadius))
             {
                 if (keep.Contains(h) || !Peds.Exists(h) || PED.IS_PED_A_PLAYER(h)) continue;
+                // The cutscene we started for the host's scene owns these people. Hiding them left Strauss
+                // (and anyone else the scene spawned) standing in the idle pose, or invisible.
+                if (Cutscenes.Playing && Cutscenes.Scene != 0 && ANIMSCENE.IS_ENTITY_PLAYING_ANIM_SCENE(h, Cutscenes.Scene)) continue;
                 if (IsCopyGroup(h)) orphans++;   // a copy we lost track of: a mission entity, but ours to delete
                 else
                 {
@@ -911,7 +1030,9 @@ namespace RDR2Coop.Mod
             }
             ENTITY.SET_ENTITY_VISIBLE(h, false);
             ENTITY.SET_ENTITY_COLLISION(h, false, false);
-            ENTITY.FREEZE_ENTITY_POSITION(h, true);
+            // Not frozen. A freeze stops the line they are speaking: the subtitle keeps going and the
+            // voice cuts out. Invisible and with no collision, the script can finish the dialogue.
+            ENTITY.FREEZE_ENTITY_POSITION(h, false);
             return true;
         }
 

@@ -52,8 +52,8 @@ namespace RDR2Coop.Mod
             ENTITY.SET_ENTITY_INVINCIBLE(ped, true);
             PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(ped, 1);   // never: on or off a horse is their game's call (it threw riders off at speed)
             ENTITY.SET_ENTITY_CAN_BE_DAMAGED(ped, false);
-            PED.SET_PED_CAN_BE_TARGETTED(ped, false);
             PED.SET_PED_RELATIONSHIP_GROUP_HASH(ped, MISC.GET_HASH_KEY("PLAYER"));
+            AllowLock(ped);
 
             int blip = MAP.BLIP_ADD_FOR_ENTITY(MISC.GET_HASH_KEY("BLIP_STYLE_FRIENDLY"), ped);
             if (blip != 0) MAP._SET_BLIP_NAME(blip, name);
@@ -84,6 +84,51 @@ namespace RDR2Coop.Mod
             return false;
         }
         int _equipMisses;
+
+        // Online locks onto a friend and shows their name. The stand-in stays in the
+        // player group and cannot be killed; the lock is only the reticle and the tag.
+        public void AllowLock() { if (Exists) AllowLock(_ped); }
+
+        static void AllowLock(int ped)
+        {
+            PED.SET_PED_CAN_BE_TARGETTED(ped, true);
+            PED.SET_PED_CAN_BE_TARGETTED_BY_PLAYER(ped, PLAYER.PLAYER_ID(), true);
+            // A partner stands in like one of the gang: focus and aim both take.
+            PED.SET_PED_CONFIG_FLAG(ped, 273, false);   // NeverEverTargetThisPed
+            PED.SET_PED_CONFIG_FLAG(ped, 301, false);   // DisableInteractionLockonOnTargetPed
+            PED.SET_PED_CONFIG_FLAG(ped, 550, false);   // DisableAndBreakAimLockOntoThisPed
+            PED.SET_PED_CONFIG_FLAG(ped, 297, true);    // ForceInteractionLockonOnTargetPed
+            PED.SET_PED_CONFIG_FLAG(ped, 25, true);     // TreatAsPlayerDuringTargeting
+        }
+
+        // The guest's own Arthur. Story play turns random lock-on off on the host;
+        // his copy of that ped never got the mission's targeting, so it is put back.
+        public static void AllowPlayerLock(int ped)
+        {
+            if (ped == 0) return;
+            int pl = PLAYER.PLAYER_ID();
+            PLAYER.SET_PLAYER_LOCKON(pl, true);
+            PLAYER.SET_LOCKON_TO_FRIENDLY_PLAYERS(pl, true);
+            PLAYER.SET_PLAYER_LOCKON_RANGE_OVERRIDE(pl, 40f);
+            PED.SET_PED_CONFIG_FLAG(ped, 7, false);    // DisableLockonToRandomPeds
+            PED.SET_PED_CONFIG_FLAG(ped, 8, true);     // AllowLockonToFriendlyPlayers
+            PED.SET_PED_RESET_FLAG(ped, 1, false);     // DisablePlayerLockon
+        }
+
+        // One of her people, copied onto this game. Friendly ones take the same
+        // focus as her gang. Hostile ones take the aim lock, not the greet.
+        public static void AllowWorldLock(int ped, bool friendly)
+        {
+            if (ped == 0) return;
+            PED.SET_PED_CAN_BE_TARGETTED(ped, true);
+            PED.SET_PED_CAN_BE_TARGETTED_BY_PLAYER(ped, PLAYER.PLAYER_ID(), true);
+            PED.SET_PED_CONFIG_FLAG(ped, 273, false);
+            PED.SET_PED_CONFIG_FLAG(ped, 301, false);
+            PED.SET_PED_CONFIG_FLAG(ped, 550, false);
+            PED.SET_PED_CONFIG_FLAG(ped, 297, friendly);
+            // Treat-as-player turns a punch into a greet and the health trap never moves.
+            PED.SET_PED_CONFIG_FLAG(ped, 25, friendly);
+        }
 
         // On while our game runs the area this player is in: our NPCs' hits on
         // the puppet are caught and sent to them. Off: invincible stand-in.
@@ -230,6 +275,53 @@ namespace RDR2Coop.Mod
             Peds.Delete(_ped);
             _ped = 0;
             _blip = 0;
+        }
+    }
+
+    // The aim prompt says Stranger until a ped is given a name. Players get
+    // their co-op name at the lock. These are the gang, by the model she spawned.
+    static class GangNames
+    {
+        static Dictionary<uint, string> _map;
+
+        public static string From(uint model)
+        {
+            if (model == 0) return null;
+            if (_map == null) Build();
+            string name;
+            return _map.TryGetValue(model, out name) ? name : null;
+        }
+
+        static void Build()
+        {
+            _map = new Dictionary<uint, string>();
+            Add("Lenny Summers", "CS_Lenny", "Lenny", "IG_Lenny");
+            Add("Dutch van der Linde", "CS_Dutch", "Dutch", "IG_Dutch");
+            Add("Hosea Matthews", "CS_HoseaMatthews", "HoseaMatthews", "IG_HoseaMatthews");
+            Add("John Marston", "CS_JohnMarston", "JohnMarston", "IG_JohnMarston");
+            Add("Abigail Roberts", "CS_AbigailRoberts", "AbigailRoberts", "IG_AbigailRoberts");
+            Add("Jack Marston", "CS_JackMarston", "JackMarston", "IG_JackMarston");
+            Add("Bill Williamson", "CS_BillWilliamson", "BillWilliamson", "IG_BillWilliamson");
+            Add("Charles Smith", "CS_CharlesSmith", "CharlesSmith", "IG_CharlesSmith");
+            Add("Javier Escuella", "CS_JavierEscuella", "JavierEscuella", "IG_JavierEscuella");
+            Add("Micah Bell", "CS_MicahBell", "MicahBell", "IG_MicahBell");
+            Add("Sadie Adler", "CS_MrsAdler", "MrsAdler", "IG_MrsAdler");
+            Add("Sean MacGuire", "CS_Sean", "Sean", "IG_Sean");
+            Add("Karen Jones", "CS_Karen", "Karen", "IG_Karen");
+            Add("Tilly Jackson", "CS_Tilly", "Tilly", "IG_Tilly");
+            Add("Mary-Beth Gaskill", "CS_MaryBeth", "MaryBeth", "IG_MaryBeth");
+            Add("Molly O'Shea", "CS_MollyOshea", "MollyOshea", "IG_MollyOshea");
+            Add("Uncle", "CS_Uncle", "Uncle", "IG_Uncle");
+            Add("Pearson", "CS_Pearson", "Pearson", "IG_Pearson");
+            Add("Reverend Swanson", "CS_RevSwanson", "RevSwanson", "IG_RevSwanson");
+            Add("Leopold Strauss", "CS_LeoStrauss", "LeoStrauss", "IG_LeoStrauss");
+            Add("Kieran Duffy", "CS_Kieran", "Kieran", "IG_Kieran");
+            Add("Susan Grimshaw", "CS_SusanGrimshaw", "SusanGrimshaw", "IG_SusanGrimshaw");
+        }
+
+        static void Add(string name, params string[] models)
+        {
+            for (int i = 0; i < models.Length; i++) _map[MISC.GET_HASH_KEY(models[i])] = name;
         }
     }
 }

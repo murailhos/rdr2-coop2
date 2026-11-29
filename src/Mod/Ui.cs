@@ -44,6 +44,14 @@ namespace RDR2Coop.Mod
         // The game's own menu fonts (its pause menu's titles and body text), for Text's font.
         public const string TitleFont = "$title", BodyFont = "$body";
 
+        // $title is drawn from its left edge. Step back by about half the line so the
+        // head stays in the middle. A wider step parked the card left of the person.
+        public static float Mid(float x, string text, float scale)
+        {
+            if (string.IsNullOrEmpty(text) || scale <= 0f) return x;
+            return x - text.Length * scale * 0.0064f;
+        }
+
         // x, y: 0-1 screen fractions (top left of the text). font: one of the game's fonts, or null for the default.
         public static void Text(string text, float x, float y, float scale, Color c, string font = null)
         {

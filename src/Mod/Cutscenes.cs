@@ -20,6 +20,11 @@ namespace RDR2Coop.Mod
         /// <summary>Copies and stand-ins a cutscene is playing here: MirrorWorld and Puppet leave them alone.</summary>
         public static readonly HashSet<int> Scripted = new HashSet<int>();
         public static bool Playing => _scene != 0 && _started;
+        /// <summary>Our copy of her cutscene has finished. The party must not leave us on the black screen while her last state still says she is in it.</summary>
+        static string _doneLabel;
+        public static bool Released { get; private set; }
+        /// <summary>The anim scene playing on this guest, or 0. People in it are left alone (not hidden, not steered).</summary>
+        public static int Scene => _scene;
         /// <summary>Host: everything in the story cutscene playing here (OwnedWorld sends them first).</summary>
         public static readonly HashSet<int> HostParts = new HashSet<int>();
 
@@ -27,8 +32,9 @@ namespace RDR2Coop.Mod
         const int LoadMs = 8000;
 
         // Host
-        long _lastSentMs;
+        long _lastSentMs, _heldAtMs;
         string _sentLabel, _list;
+        CutsceneMsg _held;
         ulong[] _mem;
         uint _listHash;
         int _listSlot = -1;   // where the mission keeps the playing list (the slot after it: queued phases)
@@ -55,8 +61,7 @@ namespace RDR2Coop.Mod
             if (!On || !hosting || link.Roster.Count < 2) label = null;
             if (label == null)
             {
-                HostParts.Clear();
-                if (_sentLabel != null) { link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, new CutsceneMsg { Label = _sentLabel, End = true }.Write()); _sentLabel = null; }
+                QuietEnded(link);
                 return;
             }
             if (label == _sentLabel && now - _lastSentMs < CutsceneMsg.SendEveryMs) return;
@@ -72,12 +77,12 @@ namespace RDR2Coop.Mod
             }
             int me = PLAYER.PLAYER_PED_ID();
             var unsent = new List<string>();
-            var names = PlayerParts.Concat(_castNames).Concat(MissionMap.Slots(mission)?.SelectMany(s => s.Names) ?? Enumerable.Empty<string>()).Distinct(StringComparer.OrdinalIgnoreCase);
-            foreach (var n in names)
+            // Only the cast actually in this scene. A whole mission list (saloon1's patrons, bottles
+            // and props) asked of a scene that has just started closed the host's game (SAL1_INT).
+            foreach (var n in PartNames(mission))
             {
                 int h = ANIMSCENE._GET_ANIM_SCENE_PED(scene, n, false);
                 if (h <= 0) h = ANIMSCENE._GET_ANIM_SCENE_VEHICLE(scene, n, false);
-                if (h <= 0) h = ANIMSCENE._GET_ANIM_SCENE_OBJECT(scene, n, false);
                 if (h <= 0) continue;
                 if (h != me) HostParts.Add(h);
                 if (h == me) m.Parts.Add(new KeyValuePair<string, ushort>(n, CutsceneMsg.Host));
@@ -87,7 +92,58 @@ namespace RDR2Coop.Mod
             if (label != _sentLabel) CoopScript.Log($"cutscene: sending {label} (playback {_list}) to the party ({m.Parts.Count} parts: {string.Join(", ", m.Parts.Select(p => p.Key))}" +
                                                     (unsent.Count > 0 ? "; in it but not shared: " + string.Join(", ", unsent) : "") + ")");
             _sentLabel = label;
+            _held = m;
+            _heldAtMs = now;
             link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, m.Write());
+        }
+
+        // Later frames of the scene send this again with the clock moved on. No game calls:
+        // the frame after the first notice was the one that closed the host.
+        public void Keep(ServerLink link, long now)
+        {
+            if (_held == null || _sentLabel == null || now - _lastSentMs < CutsceneMsg.SendEveryMs) return;
+            _lastSentMs = now;
+            _held.Time += (now - _heldAtMs) / 1000f;
+            _heldAtMs = now;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, _held.Write());
+        }
+
+        public void QuietEnded(ServerLink link)
+        {
+            HostParts.Clear();
+            if (_sentLabel != null)
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, new CutsceneMsg { Label = _sentLabel, End = true }.Write());
+            _sentLabel = null;
+            _held = null;
+        }
+
+        // Player parts, then the scene's own cast. The mission table and other running scripts are
+        // only a fallback, and only a few names: props the scene makes itself are not asked for.
+        const int AskCap = 32;
+
+        IEnumerable<string> PartNames(string mission)
+        {
+            var asked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in PlayerParts) if (Take(asked, n)) yield return n;
+            foreach (var n in _castNames) if (Take(asked, n)) yield return n;
+            if (asked.Count >= AskCap) yield break;
+            foreach (var n in MissionMap.Slots(mission)?.SelectMany(s => s.Names) ?? Enumerable.Empty<string>())
+            {
+                if (asked.Count >= AskCap) yield break;
+                if (Take(asked, n)) yield return n;
+            }
+            foreach (var n in RunningPartNames())
+            {
+                if (asked.Count >= AskCap) yield break;
+                if (Take(asked, n)) yield return n;
+            }
+        }
+
+        static bool Take(HashSet<string> asked, string n)
+        {
+            if (asked.Count >= AskCap) return false;
+            if (string.IsNullOrEmpty(n) || n.Length > 48 || !n.All(c => c == '_' || c == '^' || char.IsLetterOrDigit(c))) return false;
+            return asked.Add(n);
         }
 
         // The playback list the mission chose ("NormalStart", "MultiStart"): the stage engine keeps its scene as
@@ -151,6 +207,27 @@ namespace RDR2Coop.Mod
             CoopScript.Log($"cutscene: the mission's cast list: {string.Join(", ", _castNames)}");
         }
 
+        static List<(string name, uint hash)> _running;
+
+        // Cutscene part names from every mission script that is running in this game, not only the main story list.
+        static IEnumerable<string> RunningPartNames()
+        {
+            if (_running == null)
+            {
+                _running = new List<(string, uint)>();
+                foreach (var n in MissionMap.Scripts()) _running.Add((n, MISC.GET_HASH_KEY(n)));
+            }
+            foreach (var s in _running)
+            {
+                if (SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(s.hash) <= 0) continue;
+                var slots = MissionMap.Slots(s.name);
+                if (slots == null) continue;
+                foreach (var slot in slots)
+                    foreach (var n in slot.Names)
+                        if (!string.IsNullOrEmpty(n)) yield return n;
+            }
+        }
+
         static string Text(ulong[] mem, int at, int slots)
         {
             var sb = new System.Text.StringBuilder();
@@ -168,6 +245,7 @@ namespace RDR2Coop.Mod
             if (from != link.HostId) return;
             var m = CutsceneMsg.Read(text);
             if (m == null) return;
+            if (!m.End && Released && m.Label != _doneLabel) Released = false;
             _last = m; _lastAtMs = now;
         }
 
@@ -185,16 +263,7 @@ namespace RDR2Coop.Mod
                 if (_scene == 0 || !ANIMSCENE.DOES_ANIM_SCENE_EXIST(_scene)) { Fail("couldn't make it"); return; }
                 if (_last.Origin.X != 0 || _last.Origin.Y != 0)   // 0 0 0: the scene's own place
                     ANIMSCENE.SET_ANIM_SCENE_ORIGIN(_scene, CoopScript.ToGame(_last.Origin), CoopScript.ToGame(_last.Rotation), 2);
-                var given = new List<string>();
-                foreach (var p in _last.Parts)
-                {
-                    int h = p.Value == CutsceneMsg.Host ? standIn(host) : mirror.HandleOf(p.Value);
-                    if (h == 0) h = mirror.VehicleHandle(p.Value);
-                    if (h == 0) continue;
-                    ANIMSCENE.SET_ANIM_SCENE_ENTITY(_scene, p.Key, h, 0);
-                    Scripted.Add(h);
-                    given.Add(p.Key);
-                }
+                var given = BindParts(mirror, standIn, host);
                 ANIMSCENE.LOAD_ANIM_SCENE(_scene);
                 _createdMs = now; _started = false; _rate = 1f; _playing = _last.List; _requested.Clear(); _endedMs = -1;
                 CoopScript.Log($"cutscene: playing the host's {_label} here, parts given: {(given.Count == 0 ? "none" : string.Join(", ", given))} (of {_last.Parts.Count})");
@@ -209,11 +278,13 @@ namespace RDR2Coop.Mod
                 ENTITY.SET_ENTITY_VISIBLE(me, false);   // the host's stand-in plays the host's part; we watch
                 ENTITY.SET_ENTITY_COLLISION(me, false, false);
                 _hidMe = true;
+                BindParts(mirror, standIn, host);   // a part that arrived while the scene loaded
                 ANIMSCENE.START_ANIM_SCENE(_scene);
                 _started = true;
                 CoopScript.Log($"cutscene: {_label} started here {now - _createdMs} ms after the notice, the host at {hostTime:0.0} s");
                 return;
             }
+            BindParts(mirror, standIn, host);   // Strauss and the rest, once their copies exist
             // Load what the host's mission has queued. The list the scene was made with plays to its end (a mission
             // rewrites its list slot as bookkeeping: MUD3_INT is made with its 77 s "2-IfMUD2NotComplete" and the slot
             // says "NormalStart", 5.7 s, from 1 s on); only when ours ends first do we go on to the host's current one.
@@ -232,11 +303,45 @@ namespace RDR2Coop.Mod
                 }
                 if (_endedMs < 0) _endedMs = now;   // the host's next list may still be on its way
                 if (now - _endedMs > 3000)
-                    Fail($"it ended at {ANIMSCENE._GET_ANIM_SCENE_TIME(_scene):0.0} s ('{_playing}'), the host's is at {hostTime:0.0} s ('{_last.List}')");
+                    Release($"it ended at {ANIMSCENE._GET_ANIM_SCENE_TIME(_scene):0.0} s ('{_playing}'), the host's is at {hostTime:0.0} s ('{_last.List}')");
                 return;
             }
             float rate = CutsceneMsg.Rate(hostTime, ANIMSCENE._GET_ANIM_SCENE_TIME(_scene));
             if (Math.Abs(rate - _rate) > 0.05f) { ANIMSCENE.SET_ANIM_SCENE_RATE(_scene, rate); _rate = rate; }
+        }
+
+        // Puts each named part on the copy (or the host's stand-in) and leaves MirrorWorld alone with them.
+        // Called again after the scene has started: the first notice often only has Arthur, and the others
+        // show up once the mission has put them in the scene.
+        List<string> BindParts(MirrorWorld mirror, Func<byte, int> standIn, byte host)
+        {
+            var given = new List<string>();
+            if (_last == null || _scene == 0) return given;
+            foreach (var p in _last.Parts)
+            {
+                int h = p.Value == CutsceneMsg.Host ? standIn(host) : mirror.HandleOf(p.Value);
+                if (h == 0) h = mirror.VehicleHandle(p.Value);
+                if (h == 0 || Scripted.Contains(h)) continue;
+                ANIMSCENE.SET_ANIM_SCENE_ENTITY(_scene, p.Key, h, 0);
+                Scripted.Add(h);
+                given.Add(p.Key);
+            }
+            if (given.Count > 0 && _started)
+                CoopScript.Log($"cutscene: {_label} more parts in the scene: {string.Join(", ", given)}");
+            return given;
+        }
+
+        // The scene played and reached its end here. Her game may still be in it for a moment
+        // (quiet mode keeps her last "in a cutscene" state). That state was leaving him on the
+        // black screen after SAL1_INT. He goes back to the world instead.
+        void Release(string why)
+        {
+            string label = _label;
+            CoopScript.Log($"cutscene: {label} finished here ({why}): back in the world");
+            Stop(null);
+            _failedLabel = label;
+            _doneLabel = label;
+            Released = true;
         }
 
         void Fail(string why)

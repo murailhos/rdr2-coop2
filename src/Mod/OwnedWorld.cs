@@ -41,6 +41,13 @@ namespace RDR2Coop.Mod
         // followers: the players showing our area, with their puppets here; everyone: every player's puppet here.
         public void Tick(ServerLink link, IDictionary<byte, Puppet> followers, IEnumerable<Puppet> everyone, IList<Vec3> followerPositions, long now)
         {
+            // A story cutscene owns these people. Scanning them, and deleting one the scene just made, closed the host
+            // a second into SAL1_INT (the Valentine saloon, someone talking to Arthur). The guest is playing that scene.
+            if (MissionProbe.InMissionScene)
+            {
+                _tracked.Clear();
+                return;
+            }
             CoopScript.Trace("owned: shots");
             CountShots(now);
             CoopScript.Trace("owned: stealth");
@@ -78,8 +85,11 @@ namespace RDR2Coop.Mod
                     Position = CoopScript.ToNet(Peds.Position(h)),
                     MountHandle = PED.IS_PED_ON_MOUNT(h) ? PED.GET_MOUNT(h) : 0,
                     Dead = ENTITY.IS_ENTITY_DEAD(h),
-                    Hostile = IsHostile(h, meH, followers.Values),
-                    Key = MissionRoles.Known(h) || Cutscenes.HostParts.Contains(h),
+                    Hostile = MissionCombat.CanFight(IsHostile(h, meH, followers.Values), MissionRoles.Side(h), MissionProbe.StoryMission,
+                        PED.IS_PED_HUMAN(h) && ENTITY.IS_ENTITY_A_MISSION_ENTITY(h), PED.GET_RELATIONSHIP_BETWEEN_PEDS(h, meH) >= 4),
+                    Key = MissionCombat.SendFirst(MissionProbe.StoryMission, MissionRoles.Known(h),
+                        PED.IS_PED_HUMAN(h) && ENTITY.IS_ENTITY_A_MISSION_ENTITY(h), Cutscenes.HostParts.Contains(h))
+                        || EnrageDetail.Tagged(h),
                 });
             }
 
@@ -120,8 +130,11 @@ namespace RDR2Coop.Mod
             foreach (var c in candidates) byHandle[c.Handle] = c;
 
             var trains = DescribeTrains(allVehicles, points);   // first: whoever sits in an engine rides in its copy
+            int striking = 0;
+            if (meH != 0 && (PED.IS_PED_IN_MELEE_COMBAT(meH) || PED.IS_PED_PERFORMING_MELEE_ACTION(meH, 1, 0)))
+                striking = PED.GET_MELEE_TARGET_FOR_PED(meH);
             var list = new List<EntityState>(picked.Count);
-            foreach (int h in picked) list.Add(Describe(h, byHandle[h], meH, link.MyId, followers, now));
+            foreach (int h in picked) list.Add(Describe(h, byHandle[h], meH, link.MyId, followers, now, striking));
             var vehicles = pickedVehicles.Select(DescribeVehicle).ToList();
             if (now - _lastCountLogMs > 5000)
             {
@@ -140,23 +153,35 @@ namespace RDR2Coop.Mod
         // name tags: every 3 s when they changed.
         string _namesSent = "";
         long _lastNamesMs;
+        int _nameEpoch;
 
         void SendNames(ServerLink link, List<int> handles, List<EntityState> states, long now)
         {
             if (now - _lastNamesMs < 3000) return;
             _lastNamesMs = now;
-            if (!(AppDomain.CurrentDomain.GetData("rdr2coop.nameOf") is Func<int, string> nameOf)) return;
+            var nameOf = AppDomain.CurrentDomain.GetData("rdr2coop.nameOf") as Func<int, string>;
+            var tagOf = AppDomain.CurrentDomain.GetData("rdr2coop.tagOf") as Func<int, string>;
+            // The patch's nameOf only answers for someone already met. Story gang (Bill, Dutch, Strauss)
+            // are named in enRage before that, and the host's own cards show them. Read those records too.
+            if (nameOf == null && tagOf == null && !EnrageDetail.Present) return;
             var lines = new List<string>();
             for (int i = 0; i < states.Count && i < handles.Count; i++)
             {
                 if (states[i].Dead) continue;
-                string n = nameOf(handles[i]);
-                if (!string.IsNullOrEmpty(n)) lines.Add(states[i].Id + "=" + n.Replace("\n", " "));
+                int h = handles[i];
+                string spoken = nameOf != null ? nameOf(h) : null;
+                string tag = tagOf != null ? tagOf(h) : EnrageDetail.Tag(h);
+                if (string.IsNullOrEmpty(spoken)) spoken = EnrageDetail.Name(h);
+                var plate = NemesisTag.From(spoken, tag);
+                string line = NemesisTag.Line(states[i].Id, plate);
+                if (line != null) lines.Add(line);
             }
             string text = string.Join("\n", lines);
             if (text == _namesSent) return;
             _namesSent = text;
-            link.SendNotice(Protocol.Broadcast, NoticeKind.Names, text);
+            if (_nameEpoch == int.MaxValue) _nameEpoch = 0;
+            foreach (string page in NemesisTag.Pages(lines, ++_nameEpoch, NoticeMsg.MaxBytes))
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Names, page);
         }
 
         // Full looks (clothes, hats, faces, a horse's saddle and tack): too big for
@@ -200,7 +225,7 @@ namespace RDR2Coop.Mod
             }
         }
 
-        EntityState Describe(int h, Candidate c, int meH, byte myId, IDictionary<byte, Puppet> followers, long now)
+        EntityState Describe(int h, Candidate c, int meH, byte myId, IDictionary<byte, Puppet> followers, long now, int striking)
         {
             var e = new EntityState
             {
@@ -222,6 +247,7 @@ namespace RDR2Coop.Mod
             if (!c.Dead && (MissionProbe.StoryMission || MissionRoles.Known(h)) && MissionAlly(h, meH, c.Hostile, out _)) e.Flags |= EntityFlags.Protected;
             e.Outfit = PED._GET_PED_META_OUTFIT_HASH(h);
             if (!c.Dead) e.Action = ActionOf(h, out e.Scenario);
+            if (!c.Dead && e.Action == EntityAction.None && h != 0 && h == striking) e.Action = EntityAction.Struck;
             int veh = Peds.VehicleOf(h);
             if (veh != 0 && (_vehicles.Contains(veh) || (Sync.Trains && _trainIds.Contains(veh))))   // a wagon we send, or a train's engine
             {
@@ -247,6 +273,8 @@ namespace RDR2Coop.Mod
         {
             scenario = 0;
             if (PED.IS_PED_HOGTIED(h)) return EntityAction.Hogtied;
+            if (PED.IS_PED_INCAPACITATED(h)) return EntityAction.KnockedOut;
+            if (PED.GET_PED_IS_BEING_GRAPPLED(h)) return EntityAction.Grappled;
             if (PED.IS_PED_RAGDOLL(h)) return EntityAction.Ragdoll;
             if (PED._IS_PED_COWERING(h)) return EntityAction.Cower;
             if (TASK.GET_IS_TASK_ACTIVE(h, HandsUpTask)) return EntityAction.HandsUp;
@@ -382,15 +410,39 @@ namespace RDR2Coop.Mod
             {
                 bool hostile = IsHostile(ped, me, shooter != null ? new[] { shooter } : new Puppet[0]);
                 bool ally = MissionAlly(ped, me, hostile, out int rel);
-                LogMissionHit(ped, rel, hostile, ally);
+                bool credit = MissionCombat.CreditHost(hostile, MissionRoles.Side(ped), hit.Damage == Hit.Kill);
+                LogMissionHit(ped, rel, hostile, ally, credit);
                 if (ally) return;
-                // Missions check "killed by the player" on named enemies; once a
-                // fight is on, credit the host. Never before: an unalerted guard
-                // hurt "by the player" fails stealth missions.
-                if (hostile) inflictor = me;
+                // Missions check "killed by the player" on named enemies. A mapped
+                // enemy, a ped already in the fight, or a blow that killed the copy
+                // is the host's. A quiet unmapped guard stays the guest's: crediting
+                // the host before the fight starts fails a stealth mission.
+                if (credit) inflictor = me;
             }
             HitWeapons[ped] = hit.Weapon;   // enRage's damage event has no weapon for script damage
+            bool fists = BrawlStrike.Fists(hit.Weapon, Unarmed);
+            if (fists)
+            {
+                AUDIO.PLAY_PAIN(ped, 8, 1f, false, false);
+                PED.SET_PED_TO_RAGDOLL(ped, 500, 500, 0, false, false, null);
+            }
             PED.APPLY_DAMAGE_TO_PED(ped, damage, 0, hit.Bone, inflictor);
+            if (hit.Damage == Hit.Kill) ENTITY.SET_ENTITY_HEALTH(ped, 0, inflictor);
+            else if (fists && Peds.Exists(ped) && !ENTITY.IS_ENTITY_DEAD(ped) && Peds.Exists(inflictor))
+            {
+                PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(ped, false);
+                TASK.TASK_COMBAT_PED(ped, inflictor, 0, 16);
+            }
+        }
+
+        static uint _unarmed;
+        static uint Unarmed
+        {
+            get
+            {
+                if (_unarmed == 0) _unarmed = MISC.GET_HASH_KEY("WEAPON_UNARMED");
+                return _unarmed;
+            }
         }
 
         // Hurting a story mission's ally (or an ally's horse) fails the mission for everyone, so a guest's hits on
@@ -407,32 +459,56 @@ namespace RDR2Coop.Mod
 
         // What happened to a guest's hit in a story mission, once per NPC and decision.
         readonly Dictionary<int, bool> _missionHitLogged = new Dictionary<int, bool>();
-        void LogMissionHit(int ped, int rel, bool hostile, bool ally)
+        void LogMissionHit(int ped, int rel, bool hostile, bool ally, bool credit)
         {
             if (_missionHitLogged.TryGetValue(ped, out bool was) && was == ally) return;
             if (_missionHitLogged.Count > 256) _missionHitLogged.Clear();
             _missionHitLogged[ped] = ally;
             CoopScript.Log($"mission: guest hit on {ENTITY.GET_ENTITY_MODEL(ped):X8} (relationship {rel}, hostile {hostile}, map {MissionRoles.Side(ped)}, mission entity {ENTITY.IS_ENTITY_A_MISSION_ENTITY(ped)}): " +
-                           (ally ? "an ally, ignored" : hostile ? "applied, credited to us (the host)" : "applied, credited to the guest"));
+                           (ally ? "an ally, ignored" : credit ? "applied, credited to us (the host)" : "applied, credited to the guest"));
         }
 
         // A guest hogtied their copy of one of our NPCs: tie up the real one
         // (it just ends up hogtied; nothing happens to our own player).
         public void ApplyAction(GuestAction a, Puppet actor)
         {
-            if (a.Kind != ActionKind.Hogtie) return;
+            if (a.Kind != ActionKind.Hogtie && a.Kind != ActionKind.Knockout && a.Kind != ActionKind.Grapple) return;
             int ped = _ids.HandleFor(a.EntityId);
-            if (!Peds.Exists(ped) || ENTITY.IS_ENTITY_DEAD(ped) || PED.IS_PED_HOGTIED(ped)) return;
-            // In a story mission only enemies and people on the run: tying up an
-            // ally fails it for everyone.
-            if (MissionProbe.StoryMission && !PED.IS_PED_FLEEING(ped)
-                && !IsHostile(ped, Game.Player.Character.Handle, actor != null ? new[] { actor } : new Puppet[0]))
+            if (!Peds.Exists(ped) || ENTITY.IS_ENTITY_DEAD(ped)) return;
+            int me = Game.Player.Character.Handle;
+            bool hostile = IsHostile(ped, me, actor != null ? new[] { actor } : new Puppet[0]);
+            if ((MissionProbe.StoryMission || MissionRoles.Known(ped)) && MissionAlly(ped, me, hostile, out _))
             {
-                CoopScript.Log($"mission: ignored a guest hogtie on non-hostile {ENTITY.GET_ENTITY_MODEL(ped):X8}");
+                CoopScript.Log($"mission: ignored a guest {a.Kind} on ally {ENTITY.GET_ENTITY_MODEL(ped):X8}");
                 return;
             }
-            TASK.TASK_KNOCKED_OUT_AND_HOGTIED(ped, 0f, 1);
-            CoopScript.Log($"hogtied {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
+            // In a story mission only enemies and people on the run: tying up an
+            // ally fails it for everyone. Knockouts and grapples use the same ally rule above.
+            if (a.Kind == ActionKind.Hogtie)
+            {
+                if (PED.IS_PED_HOGTIED(ped)) return;
+                if (MissionProbe.StoryMission && !PED.IS_PED_FLEEING(ped) && !hostile
+                    && MissionRoles.Side(ped) != MissionRole.Enemy)
+                {
+                    CoopScript.Log($"mission: ignored a guest hogtie on non-hostile {ENTITY.GET_ENTITY_MODEL(ped):X8}");
+                    return;
+                }
+                TASK.TASK_KNOCKED_OUT_AND_HOGTIED(ped, 0f, 1);
+                CoopScript.Log($"hogtied {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
+                return;
+            }
+            if (a.Kind == ActionKind.Knockout)
+            {
+                TASK.TASK_KNOCKED_OUT(ped, 0f, false);
+                CoopScript.Log($"mission combat: knocked out {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
+                return;
+            }
+            int grappler = actor != null && actor.Exists ? actor.Handle : 0;
+            if (Peds.Exists(grappler))
+                TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(grappler, ped, MISC.GET_HASH_KEY("AR_GRAPPLE_FRONT_FROM_FRONT"), 0.2f, 0f, false, 0);
+            else
+                TASK.TASK_KNOCKED_OUT(ped, 0f, false);
+            CoopScript.Log($"mission combat: grapple on {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
         }
 
         // Stealth: our mission's scripts only watch for us, so when one of our

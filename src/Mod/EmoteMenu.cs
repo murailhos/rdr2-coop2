@@ -6,6 +6,7 @@
 // the game's tables or other activities (Activities.Busy), while down, in a vehicle or swimming; a partner's
 // shows only on a stand-in that's here. Nothing to remove afterwards: a gesture ends by itself, and the
 // animations we asked for are let go in Clear. It draws nothing of its own (the pick-list does).
+// A story mission does not block them: wave, tip the hat and the rest still play for a partner.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -26,7 +27,7 @@ namespace RDR2Coop.Mod
         readonly Dictionary<byte, BlastGate> _gates = new Dictionary<byte, BlastGate>();   // 5 notices a second per sender
         readonly HashSet<string> _asked = new HashSet<string>(), _missing = new HashSet<string>();
 
-        static bool Allowed => Extras.EmoteMenu && !MissionProbe.InMissionScene && !MissionProbe.StoryMission && !Activities.Busy;
+        static bool Allowed => Extras.EmoteMenu && !MissionProbe.InMissionScene && !MissionProbe.SceneSettling && !Activities.Busy;
 
         public string MenuLabel(ServerLink link) => link != null && Allowed ? "Emote" : null;
 
@@ -39,7 +40,7 @@ namespace RDR2Coop.Mod
 
         public void Open()
         {
-            if (!Allowed) { Say("Co-op: no emotes in a cutscene, a mission or a game"); return; }
+            if (!Allowed) { Say("Co-op: no emotes in a cutscene or a game"); return; }
             PickList.Open("Emote (your partners see it)", EmoteList.All.Select((e, i) =>
                 (e.Label + (_missing.Contains(e.Dict) ? " (not available)" : ""), (Action)(() => Queue(0, i)))).ToList());
         }

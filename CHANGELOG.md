@@ -3,6 +3,187 @@
 Servers and players must run the same protocol version; when it changes, update
 the server's relay.py together with the mod.
 
+## Unreleased
+- A late tick used to keep only the newest slice of her voice and play it
+  against the previous word. The listener now keeps eight slices, and a
+  missing one is silence of that length. This is still her speakers, not a
+  dialogue-only tap. The copies in the games were left as they are.
+- Leaving the horse and retrying the checkpoint no longer asks about the
+  mission script's people on the frame they come back. That question closed
+  both games. Her speakers are found in the game's RDR2Coop folder, and a
+  spoken line's hash is read as the subtitle once that mission's text is loaded.
+- A punch, a grapple, a knockout and a kill show on both screens. A fist
+  counts even when the copy's health does not move, the other player's
+  ped flinches and fights back, and a ped the owner is already fighting
+  swings on the guest's screen too. Mission allies stay out of it.
+- Live mission lines play from her speakers on the other screen for the
+  whole mission, and the subtitle is the spoken sentence. A dialogue key
+  is turned into that sentence before it is drawn. She still sees the
+  game's own subtitle when that option is on.
+- Retrying a checkpoint no longer runs the rest of the tick on the frame
+  the mission script comes back. That frame closed both games. The fail
+  screen stays up for the guest, telling him to wait, and he is moved to
+  her checkpoint only after that script has settled. Sitting on the fail
+  screen is not counted as finishing the mission.
+- Her speakers never started. The wait before a retry overflowed on the
+  first try, so nothing was sent. The subtitle is taken from the speech
+  value when that value is the text itself.
+- enRage name cards cover every person it has named, on both games. The
+  host draws them itself. The guest gets the same cards, a street at a time.
+- The aim prompt names a partner by their co-op name and a gang member by
+  who they are, instead of Stranger. Her speakers start from the mission
+  tick that was already running, and a speaking companion's line is read
+  from that one ped.
+- Lenny's line is no longer asked of his ped. That question closed her as
+  he spoke, and it is why the guest heard nothing. Her speakers are sent
+  for the whole mission, and the subtitle is read off Arthur only.
+- The first twenty seconds after her mission card arms no longer ask about
+  speech, combat or lock-on. That was the tick that closed her, three rides
+  in a row, on the line after the card.
+- The guest can lock onto her gang and the other people copied onto his
+  game, the same focus she gets, and aim lock on anyone hostile. The host
+  mission card is no longer drawn on her screen: that draw ran on the first
+  tick after a scene and closed her game. His card stays.
+- Ride to the Valentine saloon sends that door as soon as the objective
+  says so, including while the scene is settling, and does not make probe
+  pins for that ride. The subtitle lookup waits until a line is actually
+  playing and no longer asks the character-name natives; those ran the
+  moment the scene wait ended and her game closed.
+- While someone is talking in the host's mission, the other players hear her
+  speakers for that stretch, so Arthur and Lenny come through. The capture
+  runs in SpeechHear.exe beside the game, so a fault in it cannot close her.
+  The subtitle on her screen is sent with that line and drawn on the guest.
+  Their copies move their mouths and look at each other for as long as the
+  line plays. Speech=No in the ini turns the sound off. Player names stay up
+  for the ride.
+- The probe pins used to read her yellow line are no longer mission-destination
+  markers, and they are taken down if a scene starts. Ride to the Valentine
+  saloon still shares that door when the live pin is not in the read. The
+  mission card uses the story name, and hers says HOST - IN THE MISSION.
+- The yellow road line follows the host's live objective, including when that
+  pin is on a person or a horse rather than a point on the ground. While her
+  mission is running the other story pins stay off the guest's map. The line
+  is yellow, and it is redrawn when the point moves or a cutscene ends.
+- The host's yellow mission line is read from where the game actually put
+  the probe pins. Her build was storing that position in a form the old
+  read rejected, so the line was never sent and the guest had no waypoint
+  once the mission started.
+- The guest's pause map follows hers. The fog stays off while he is in her
+  session, her mission pins are the same gold circles with no line through
+  them, and once a mission starts those other missions come off and only her
+  yellow line stays.
+- A mission fail on the host leaves the guest on a fail card until she
+  retries or restarts, then puts him at that checkpoint. After a shared
+  cutscene the guest has to be in her mission and beside her; if he is not,
+  he is brought there and the card stays on until he is. The card's pill
+  follows her mission, not this game's own story flag.
+- The guest's mission card is the Online one: gold rule, the objective in the
+  title face, and a pill that says whether this game is in her mission.
+  Camp poses play where she left them, including on a tent floor. Partners,
+  the camp and other NPCs can be locked onto. Her yellow line is measured a tick after the probe pins exist,
+  which is when the game writes their position.
+- The host no longer asks about mission-script entities in the few seconds
+  after a story cutscene. That call, right as SAL1_INT ended, closed her.
+  Her yellow line is still sent, and a camp marker is not kept in its place.
+- The guest follows the host's yellow line, and only that line, for the whole
+  mission. A yellow dot on someone at camp (Dutch) is not drawn and does not
+  ask the guest to do a step. The line updates when hers moves.
+- A checkpoint change during a story cutscene is not treated as the scene
+  ending. That was starting the full tick about 11 seconds into SAL1_INT and
+  closing the host. The yellow objective line is read again two seconds after
+  the scene handle or its label is actually cleared.
+- The host no longer asks the anim scene if it is still running. That call
+  closed her a few seconds into SAL1_INT. The scene end is read from the
+  mission globals, and two seconds later her yellow objective line is read
+  again.
+- A guest gets the host's yellow objective line on the road. The pin uses the
+  same GPS marker her mission uses, in the objective yellow, and it is put
+  back after a cutscene. A pin left at camp no longer hides the far one
+  ("Ride to the Valentine saloon"). The sentence stays up if one read comes
+  back empty while the mission is still on.
+- The guest is not left on the "in a cutscene" screen after his copy of the
+  scene has finished. SAL1_INT ended here at 111 s while her last update still
+  said she was in it, and that screen never cleared.
+- The guest's "in a cutscene" screen clears when her scene stops running.
+  Quiet mode was waiting for the scene handle to be dropped, and the game
+  leaves that handle set, so his last update still said she was in the cutscene.
+- After the host has sent a story cutscene, her game makes no more native calls
+  until that scene's handle is gone. The next native after the SAL1_INT notice
+  was the access violation, including on the 12:22 build. The guest still gets
+  the scene, her pins, and her objective line. Map reads, F5, and the rest
+  resume when the scene ends.
+- A story cutscene no longer reads the host's map, her waypoint, or her
+  objective line in the tick the scene starts. That native was closing her
+  again, the same moment as SAL1_INT. Guests keep the pins, the sentence, and
+  the waypoint they already have, and the reads start again when the scene ends.
+- A guest at the host's mission step can press F5. Her Arthur is brought to
+  that spot and the mission prompt is pressed as her, so a ride, a talk, or a
+  pickup can be done together. It waits out a cutscene. The scene still plays
+  on her. Both players need this build. Keys: MissionStep, default F5.
+- A guest sees the host's current mission line (the "ride to the saloon"
+  sentence) and a route to that pin. The pin stays up for the whole mission.
+- Story objectives and the host's waypoint keep being shared through a story
+  cutscene. An empty read at the end of the scene was clearing them.
+- A story cutscene no longer makes the host scan the people in it, ask the
+  scene for every name in the mission, or call natives after the scene has
+  been shared. Both of her closes were an access violation in that tick, the
+  second SAL1_INT started.
+- The host sends up to 96 nearby people, still story people first. A population
+  mod such as Frontier Alive can run on the host: its riders, camp folk and
+  wildlife that are close enough share the extra room. Wagons still use the
+  same 16 vehicle slots. The guest's own copy of that
+  population stays hidden, so the two worlds are not stacked. Both players
+  need this build to see past the old 48.
+- During a mission, guests see the host's yellow objective markers. The
+  host reads them from the two markers it makes for a moment and then from
+  the game's own marker array. GET_FIRST_BLIP_INFO_ID is not called: this
+  Script Hook does not have it, and calling it closed the game. Between
+  missions, where a mission starts is still shared the same way.
+- A guest who drops out and comes back while a mission party is on is put
+  back in it. If a story mission is still running, they're told so.
+- The mod waits until an intro or story cutscene is over before it connects
+  by itself, or switches a guest into the host's story. The wait uses the
+  anim-scene camera. ScriptHookRDR2 from Feb 2023 has no IS_CUTSCENE_PLAYING,
+  and calling that native closed the game.
+- Story-mission enemies a guest can lock onto: the host sends mission people
+  ahead of townsfolk, and a mapped enemy (or anyone already fighting) is in
+  the hostile group, so a guest can aim, shoot and brawl them. Allies stay
+  protected. A guest's hit on a mapped enemy, or a blow that kills the copy,
+  is applied to the host's ped and credited to the host, so the mission's
+  kill counter moves. A quiet unmapped guard is still the guest's hit.
+- A tackle, choke or knockout a guest lands on a copy is done to the host's
+  ped as well, and every screen keeps that person down.
+- A guest's shot flinches the copy at once (a punch puts them down briefly).
+  The host's ped still takes the real damage, so the kill isn't waiting on
+  the next slow snapshot to start.
+- LAN defaults are SendHz=40, WorldHz=30, SmoothingMs=50. An ini that already
+  sets the old numbers keeps them; copy the [Net] block from the package if
+  you want the new ones.
+- A body, hogtied person or carcass a partner picks up, carries, drops, throws
+  or stows uses the game's own carry task, and stays on the shoulder bone or
+  the horse's saddle slot instead of being re-pinned to a floating offset.
+  Small pelts still go on the horse as pelts, not a second prop. A carcass
+  stowed on a partner's horse uses the mount pose and lies across the rump;
+  the shoulder pose was leaving it stuck through the horse's side.
+- The line under a guest's name card joins the two parts with a comma. The
+  middle dot was a box in the game's title font, and the card sat left of the
+  person. Partner name cards use the same place.
+- enRage name tags on a guest show the background title and grudge under the
+  name (Ex Navy, and why they remember you). The co-op patch 0.5.0 still sends
+  the name and rank; the title and grudge are read from those same records.
+  A name on its own still shows as before. Story gang are included before
+  you've met them, out to the same distance as a partner's name, so a camp
+  does not drop half of them.
+- A partner's name uses that same name card, with honorable or dishonorable
+  under it from their own Arthur (honor rank -8 to 8). An older packet draws
+  the name alone. Guest name cards and partner names use the game's $title
+  face, the one enRage draws with. GameFont=No keeps the plain face.
+- A story cutscene on a guest includes the people from the mission that is
+  actually running, including a side mission such as reclaiming a debt, and
+  binds them as soon as their copies exist. People the scene itself is
+  animating are not hidden. A hidden local person is no longer frozen, so a
+  spoken line can finish instead of the voice cutting out under the subtitle.
+
 ## 0.9.0-beta.8.5 (beta, 21 Nov 2026) - protocol 13
 - No slow motion (new, please test): the weapon wheel, the satchel, Dead Eye
   and other slow motion run at normal speed, so the game stays in step with

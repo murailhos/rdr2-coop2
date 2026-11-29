@@ -27,7 +27,19 @@ namespace RDR2Coop.Mod
 
         public void Tick(ServerLink link, long now)
         {
-            if (!Extras.Waypoint || now - _lastCheckMs < CheckEveryMs) return;
+            if (!Extras.Waypoint) return;
+            // The host's map calls in this tick closed her as SAL1_INT started. Her last
+            // waypoint is already on the guests. Reading it again waits until the scene ends.
+            if (link.IAmHost && MissionProbe.InMissionScene)
+            {
+                if (_sent.Length > 0 && now - _sentMs >= ResendMs)
+                {
+                    _sentMs = now;
+                    link.SendNotice(Protocol.Broadcast, NoticeKind.Waypoint, _sent);
+                }
+                return;
+            }
+            if (now - _lastCheckMs < CheckEveryMs) return;
             _lastCheckMs = now;
 
             bool own = MAP.IS_WAYPOINT_ACTIVE();
@@ -63,6 +75,7 @@ namespace RDR2Coop.Mod
                 m.Moved = false;
             }
 
+            if (MissionAssist.GuestRoute) return;   // her yellow line is the route; the waypoint pin above still shows
             var want = WaypointNotice.Follow(link.IAmHost, _marks.TryGetValue(link.HostId, out var host) ? host.At : (Vec3?)null,
                                              own, MissionProbe.StoryMission);
             if (Nullable.Equals(want, _route)) return;

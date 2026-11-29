@@ -136,7 +136,7 @@ namespace RDR2Coop.Net
             {
                 case PacketType.State: case PacketType.World: case PacketType.Party: case PacketType.Appearance:
                 case PacketType.Objectives: case PacketType.EntityLook: case PacketType.Hit: case PacketType.Action:
-                case PacketType.Notice:
+                case PacketType.Notice: case PacketType.Speech:
                     break;
                 default:
                     return None;

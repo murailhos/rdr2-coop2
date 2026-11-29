@@ -78,6 +78,7 @@ namespace RDR2Coop.Net
         Action = 14,     // something a player did to a copy (hogtie...), to the game that owns it
         Notice = 15,     // enRage news / grudge notices and nemesis lists, to one player or everyone
         EntityLook = 16, // an NPC's or horse's full look (clothes, saddle...), sent once per NPC, to everyone
+        Speech = 17,     // a slice of the host's speakers while someone in her mission is talking
     }
 
     public enum PartyKind : byte { Invite = 1, Accept = 2, Decline = 3, Members = 4, End = 5, Revive = 6, Reward = 7, AtObjective = 8 }
@@ -99,7 +100,7 @@ namespace RDR2Coop.Net
         public const int Max = 8;
     }
 
-    public enum ActionKind : byte { Hogtie = 1 }
+    public enum ActionKind : byte { Hogtie = 1, Knockout = 2, Grapple = 3 }
 
     // Clock: the host's time and weather (older versions ignore kinds they don't know).
     public enum NoticeKind : byte { Text = 0, NemesesRequest = 1, Nemeses = 2, Encounter = 3, EncounterResult = 4, Names = 5, Clock = 6,
@@ -115,7 +116,13 @@ namespace RDR2Coop.Net
         // The host's world for guests (0.9.0-beta.9, src/Net/WorldShare.cs).
         WorldShare = 24,
         // Which companion each sent person is, for one of each where bubbles overlap (0.9.0-beta.9, src/Net/Doubles.cs).
-        EntityKeys = 25 }
+        EntityKeys = 25,
+        // The host's current story objective, the sentence on her screen (src/Mod/MissionAssist.cs).
+        Objective = 26,
+        // A guest at her step: bring her Arthur there and press it (src/Mod/MissionAssist.cs).
+        Assist = 27,
+        // Her mission score, the completion card, a greet or a whistle (src/Net/PossePlay.cs).
+        Atmosphere = 28 }
 
     public struct NoticeMsg
     {
@@ -167,6 +174,8 @@ namespace RDR2Coop.Net
         public byte RidingWith;   // the player whose horse they sit behind, 0 = none
         // Sent after RidingWith (0.9.0-beta.9, bubbles); older versions stop before it, theirs read as 0.
         public byte VehicleOwner; // whose world VehicleId is in (bubbles: every game has its own vehicles), 0 = the area owner's as before
+        // Sent after VehicleOwner. 0 = an older packet (no honor line). Otherwise HonorTag.Pack.
+        public byte Honor;
 
         public bool Mounted => (Flags & StateFlags.Mounted) != 0;
         public bool Dead => (Flags & StateFlags.Dead) != 0;
@@ -195,12 +204,16 @@ namespace RDR2Coop.Net
         public GuestAction Action;
         public NoticeMsg Notice;
         public ushort LookId;        // with EntityLook: the NPC (World snapshot id)
+        public uint SpeechSeq;       // with Speech
+        public byte[] SpeechPcm;     // with Speech: 16 kHz mono 16-bit, even length, at most SpeechMax
     }
 
     public static class Protocol
     {
         public const int Version = 13;
         public const byte Broadcast = 255;
+        public const int SpeechRate = 16000;
+        public const int SpeechMax = 1280;   // 40 ms of 16 kHz mono, and under the relay's 1400-byte cap
         static readonly byte[] Magic = { (byte)'R', (byte)'D', (byte)'C', (byte)'O' };
         const int MaxNameLength = 32;
 
@@ -283,6 +296,24 @@ namespace RDR2Coop.Net
         public static byte[] ActionPacket(GuestAction a, byte to) => Write(new Packet { Type = PacketType.Action, Action = a, To = to });
 
         public static byte[] NoticePacket(NoticeMsg n, byte to) => Write(new Packet { Type = PacketType.Notice, Notice = n, To = to });
+
+        public static byte[] SpeechPacket(uint seq, byte[] pcm)
+        {
+            if (pcm == null) pcm = new byte[0];
+            if (pcm.Length > SpeechMax)
+            {
+                var cut = new byte[SpeechMax];
+                Buffer.BlockCopy(pcm, 0, cut, 0, SpeechMax);
+                pcm = cut;
+            }
+            if ((pcm.Length & 1) != 0)
+            {
+                var cut = new byte[pcm.Length - 1];
+                Buffer.BlockCopy(pcm, 0, cut, 0, cut.Length);
+                pcm = cut;
+            }
+            return Write(new Packet { Type = PacketType.Speech, SpeechSeq = seq, SpeechPcm = pcm });
+        }
 
         public static byte[] Write(Packet p)
         {
@@ -378,6 +409,18 @@ namespace RDR2Coop.Net
                         if (text.Length > NoticeMsg.MaxBytes) Array.Resize(ref text, NoticeMsg.MaxBytes);
                         w.Write((ushort)text.Length);
                         w.Write(text);
+                        break;
+                    case PacketType.Speech:
+                        var pcm = p.SpeechPcm ?? new byte[0];
+                        if (pcm.Length > SpeechMax)
+                        {
+                            var cut = new byte[SpeechMax];
+                            Buffer.BlockCopy(pcm, 0, cut, 0, SpeechMax);
+                            pcm = cut;
+                        }
+                        w.Write(p.SpeechSeq);
+                        w.Write((ushort)pcm.Length);
+                        w.Write(pcm);
                         break;
                 }
                 return ms.ToArray();
@@ -478,6 +521,12 @@ namespace RDR2Coop.Net
                             if (len > NoticeMsg.MaxBytes) return null;
                             p.Notice.Text = Encoding.UTF8.GetString(ReadExactly(r, len));
                             break;
+                        case PacketType.Speech:
+                            p.SpeechSeq = r.ReadUInt32();
+                            int samples = r.ReadUInt16();
+                            if (samples > SpeechMax || (samples & 1) != 0) return null;
+                            p.SpeechPcm = ReadExactly(r, samples);
+                            break;
                         default:
                             return null;
                     }
@@ -552,6 +601,7 @@ namespace RDR2Coop.Net
             w.Write(s.Health);
             w.Write(s.RidingWith);
             w.Write(s.VehicleOwner);
+            w.Write(s.Honor);
         }
 
         static PlayerState ReadState(BinaryReader r)
@@ -586,6 +636,7 @@ namespace RDR2Coop.Net
                 s.Health = r.ReadByte();
                 s.RidingWith = r.ReadByte();
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.VehicleOwner = r.ReadByte();   // absent before 0.9.0-beta.9
+                if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.Honor = r.ReadByte();         // absent before the honor line
             }
             return s;
         }

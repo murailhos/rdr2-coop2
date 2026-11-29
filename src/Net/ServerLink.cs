@@ -49,6 +49,7 @@ namespace RDR2Coop.Net
         public event Action<byte, GuestAction> ActionReceived;
         public event Action<byte, NoticeMsg> NoticeReceived;
         public event Action<byte, ushort, Appearance> EntityLookReceived;
+        public event Action<byte, uint, byte[]> SpeechReceived;
 
         readonly UdpClient _udp;
         readonly IPEndPoint _server;
@@ -158,6 +159,11 @@ namespace RDR2Coop.Net
             if (State == LinkState.Connected && to != MyId) Send(Protocol.NoticePacket(new NoticeMsg { Kind = kind, Text = text }, to));
         }
 
+        public void SendSpeech(uint seq, byte[] pcm)
+        {
+            if (State == LinkState.Connected && pcm != null && pcm.Length >= 2) Send(Protocol.SpeechPacket(seq, pcm));
+        }
+
         // Like hits: twice, deduplicated by (sender, sequence) on arrival.
         public void SendAction(byte to, ActionKind kind, ushort entityId)
         {
@@ -222,6 +228,7 @@ namespace RDR2Coop.Net
             else if (p.Type == PacketType.Action && FirstTime(p.From, p.Action.Seq)) ActionReceived?.Invoke(p.From, p.Action);
             else if (p.Type == PacketType.Notice) NoticeReceived?.Invoke(p.From, p.Notice);
             else if (p.Type == PacketType.EntityLook) EntityLookReceived?.Invoke(p.From, p.LookId, p.Appearance);
+            else if (p.Type == PacketType.Speech && p.SpeechPcm != null) SpeechReceived?.Invoke(p.From, p.SpeechSeq, p.SpeechPcm);
         }
 
         bool FirstTime(byte from, uint seq)

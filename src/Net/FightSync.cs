@@ -1,0 +1,80 @@
+// Story-mission combat shared with guests. The owner's game still owns the real
+// ped (health, death, the mission's kill counter). This only decides who is sent
+// first, who a guest may lock onto, when a hit counts as the host's, and which
+// brawl to tell the owner about. No game calls.
+using System;
+
+namespace RDR2Coop.Net
+{
+    public static class MissionCombat
+    {
+        // Mission cast and a story script's own people go out before townsfolk, so a
+        // full snapshot doesn't drop the enemies the guest is fighting.
+        public static bool SendFirst(bool storyMission, bool mapped, bool missionHuman, bool cutscenePart) =>
+            mapped || cutscenePart || (storyMission && missionHuman);
+
+        // Lock-on and the hostile copy group. A mapped ally is never one of these
+        // (friendly fire fails the mission). A mapped enemy is, even before they
+        // hate the host. Anyone already fighting is. A story ped the map doesn't
+        // name is only when the game already dislikes the player: a companion the
+        // map missed stays friendly.
+        public static bool CanFight(bool fighting, MissionRole side, bool storyMission, bool missionHuman, bool disliked) =>
+            side != MissionRole.Ally && (fighting || side == MissionRole.Enemy || (storyMission && missionHuman && side == MissionRole.None && disliked));
+
+        // The mission's scripts count a kill when the host's ped is the one who did it.
+        // An enemy the map names, a ped already in the fight, or a blow that already
+        // killed the guest's copy is credited to the host. A quiet guard is not:
+        // "killed by the player" before the fight starts fails a stealth mission.
+        public static bool CreditHost(bool hostile, MissionRole side, bool killingBlow) =>
+            hostile || side == MissionRole.Enemy || killingBlow;
+    }
+
+    public static class Brawl
+    {
+        public enum Kind { None, Grapple, Knockout }
+
+        // One notice each. A knockout wins over a grapple still in progress: the
+        // owner should put the ped down, not start another hold.
+        public static Kind Notice(bool incapacitated, bool grappledByUs, bool knockoutSent, bool grappleSent)
+        {
+            if (incapacitated && !knockoutSent) return Kind.Knockout;
+            if (grappledByUs && !grappleSent) return Kind.Grapple;
+            return Kind.None;
+        }
+    }
+
+    public static class HitReact
+    {
+        // How long the copy flinches on the shooter's screen. The owner's ped takes
+        // the real damage; 0 means there was no hit. A fist keeps the ped down long
+        // enough to read as a punch. A bullet is a short pain, not a ragdoll.
+        public static int ReactionMs(bool melee, int damage)
+        {
+            if (damage <= 0) return 0;
+            return melee ? 350 : 120;
+        }
+    }
+
+    public static class BrawlStrike
+    {
+        public const int FistDamage = 40;
+        public const int GapMs = 420;
+
+        // An ally and a horse stay out of the fight. Everyone else can be punched.
+        public static bool Open(bool guarded, bool dead) => !guarded && !dead;
+
+        public static bool Fists(uint weapon, uint unarmed) => weapon == 0 || (unarmed != 0 && weapon == unarmed);
+
+        // A punch this frame. The health trap often never moves for a fist, so the
+        // swing itself counts. The trap's own damage is sent instead when it did move.
+        public static bool Swing(bool open, bool meleeTarget, bool performing, bool damaged, int trapped, long now, long lastMs)
+        {
+            if (!open || trapped > 0) return false;
+            if (!(meleeTarget && performing) && !damaged) return false;
+            return lastMs == 0 || now - lastMs >= GapMs;
+        }
+
+        // The other screen should show this ped fighting, not standing still.
+        public static bool ShowFight(bool dead, byte aim, bool struck) => !dead && (aim != 0 || struck);
+    }
+}

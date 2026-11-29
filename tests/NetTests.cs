@@ -28,7 +28,7 @@ static class NetTests
         Run("carrying: a horse's biggest load", CarryBiggest);
         Run("ini reader handles the shipped settings file", IniShippedFile);
         Run("world snapshot round trip, compact encoding precision", WorldRoundTrip);
-        Run("oversized world snapshot is cut to 48", WorldCapped);
+        Run("oversized world snapshot is cut to the cap", WorldCapped);
         Run("48 NPCs + 16 vehicles split into packets under the budget", WorldSplitsAcrossPackets);
         Run("far-apart areas split by origin range", WorldFarApartSplits);
         Run("trains round trip with NPCs and vehicles", TrainsRoundTrip);
@@ -44,6 +44,16 @@ static class NetTests
         Run("hit round trip", HitRoundTrip);
         Run("objectives + guest actions round trip", ObjectivesActionsRoundTrip);
         Run("mission markers: shown ones from the story table, nearest 8 in table order, sent as a notice", MissionMarkersFromTable);
+        Run("yellow mission blips: ours, bad points and duplicates dropped, nearest 8, stable order", MissionBlipsChoose);
+        Run("yellow mission blips: two marker addresses give the object size and where the position sits", MissionBlipLayout);
+        Run("party resync: a cleared guest accepts the same party, members who left are dropped", PartyResumeRules);
+        Run("join guard: an intro or story cutscene holds the connect and the story switch", JoinGuardWaits);
+        Run("mission combat: who is sent first, who a guest may fight, who a kill is credited to", MissionCombatRules);
+        Run("brawl and hit react: one notice each, a punch lasts longer than a shot", BrawlAndHitReact);
+        Run("knockout and grapple actions round trip", BrawlActionsRoundTrip);
+        Run("carrying: phase and horse slot pack into the old kind byte", CarryPose);
+        Run("enRage tags: title and grudge under the name, a plain name stays one line", NemesisTags);
+        Run("honor tag: honorable, dishonorable, neither, and an old packet draws no line", HonorWords);
         Run("bad numbers and oversized counts make a packet invalid", RejectsHostileValues);
         Run("notices round trip, long text cut, oversize rejected", NoticeRoundTrip);
         Run("waypoints: text round trip, clear, bad numbers ignored; the host's followed only without your own", WaypointNotices);
@@ -128,6 +138,9 @@ static class NetTests
         Run("ping: round trip, bad and far positions refused, one per player every 2 s, names plain", PingRules);
         Run("give money: give and ack formats, nonce answered once, refunds after 10 s or on leaving, duplicates, floods and odd amounts dropped", GiftRules);
         Run("emotes: list fixed and sane, notices round trip, anything else refused", EmoteNotices);
+        Run("mission: in hers after a cutscene, a reload is a jump, fail lines round trip", MissionReloadRules);
+        Run("speech: who is talking round trips, odd lines dropped", LipsLines);
+        Run("speech: a slice of her speakers round trips and stays under the relay cap", SpeechWire);
         Run("tables: messages parsed and written, bad lines, opens, seats and pays refused, settlements checked", TableMessages);
         Run("tables: open, join (range, 4 seats, asked again), cash for the next hand, leave, no seat, host leaving, too few", TableSeats);
         Run("tables: a whole high card hand for 3: cash, deal, secrets to their owner only, turns, a settlement that adds up, paid once", TableHighCardHand);
@@ -221,6 +234,90 @@ static class NetTests
                                     "play x", "PLAY 1", "stop 1", "play 1.0", "play script_common@wave@male@unapproved" })
             Check(EmoteList.Parse(bad) == -1, "refused: " + (bad ?? "null"));
         Check(EmoteList.NameOf("play 0") == "Wave" && EmoteList.NameOf("dance").StartsWith("(not an emote"), "names for the console");
+    }
+
+    static void MissionReloadRules()
+    {
+        Check(PossePlay.InMission(true, true, false) && PossePlay.InMission(true, false, true), "her flag or her objective");
+        Check(!PossePlay.InMission(false, true, true) && !PossePlay.InMission(true, false, false), "not without the session, and not from this game's own flag");
+        Check(PossePlay.MustJoin(true, false, 10f) && PossePlay.MustJoin(true, true, 40f) && !PossePlay.MustJoin(true, true, 10f), "after a cutscene: in it and beside her");
+        Check(!PossePlay.MustJoin(false, false, 500f) && PossePlay.Pull(true, 80f) && !PossePlay.Pull(true, 10f), "no pull before the cutscene, or once he is beside her");
+        Check(PossePlay.IsReload(45f) && PossePlay.IsReload(200f) && !PossePlay.IsReload(44f) && !PossePlay.IsReload(20000f), "a checkpoint is a jump, a stride is not");
+        string line = PossePlay.FailLine(true, "saloon1", 2, -321.2f, 80f, 40.4f, -90f);
+        PossePlay.Fail f;
+        Check(line == "fail 1 SALOON1 2 -321.2 80.0 40.4 270.0" && PossePlay.TryFail(line, out f) && f.Failed && f.Mission == "SALOON1" && f.Checkpoint == 2 && f.Heading == 270f, "fail line " + line);
+        Check(PossePlay.FailLine(false, "mudtown1", -1, 1f, 2f, 3f, 10f).StartsWith("fail 0 MUDTOWN1 -1 "), "a checkpoint that is not a fail");
+        Check(!PossePlay.TryFail("fail 2 SALOON1 2 0 0 0 0", out f) && !PossePlay.TryFail("recap STORY 1 0 0 0 0 BRONZE", out f) && !PossePlay.TryFail(null, out f), "odd fail lines dropped");
+        Check(PossePlay.Rank(600, 1) == "GOLD" && PossePlay.Rank(800, 1) == "SILVER" && PossePlay.Rank(1300, 0) == "BRONZE", "the completion rank");
+    }
+
+    static void LipsLines()
+    {
+        var one = new[] { new PossePlay.Speaker { Model = 123u, X = -128.9f, Y = -31.7f, Z = 95.1f } };
+        string line = PossePlay.LipsLine(true, one);
+        bool player;
+        PossePlay.Speaker[] who;
+        Check(line == "lips 1 1 123 -128.9 -31.7 95.1" && PossePlay.TryLips(line, out player, out who)
+              && player && who.Length == 1 && who[0].Model == 123u && who[0].Z == 95.1f, "a speaker " + line);
+        Check(PossePlay.TryLips("lips 0 0", out player, out who) && !player && who.Length == 0, "nobody talking");
+        Check(!PossePlay.TryLips("lips 1 5", out player, out who) && !PossePlay.TryLips("lips 2 0", out player, out who)
+              && !PossePlay.TryLips("say 0", out player, out who) && !PossePlay.TryLips(null, out player, out who), "odd speech lines dropped");
+        int seq;
+        string ev;
+        Check(!PossePlay.TryMusic(line, out seq, out ev), "speech is not a music cue");
+        string cap = PossePlay.CaptionLine("Lenny: You sure about this, Arthur?");
+        string got;
+        Check(cap == "cap Lenny: You sure about this, Arthur?" && PossePlay.TryCaption(cap, out got) && got == "Lenny: You sure about this, Arthur?", "a caption " + cap);
+        Check(PossePlay.CaptionLine("~COLOR~Yeah.") == "cap Yeah." && PossePlay.CaptionLine("SAL1_RIDE_LN1") == null, "markup out, a label key is not a line");
+        Check(!PossePlay.TryCaption("lips 0 0", out got) && !PossePlay.TryCaption("cap ", out got) && !PossePlay.TryCaption(null, out got), "odd captions dropped");
+    }
+
+    static void SpeechWire()
+    {
+        var pcm = new byte[640];
+        pcm[0] = 1;
+        pcm[639] = 2;
+        var bytes = Protocol.SpeechPacket(9, pcm);
+        Check(bytes.Length < 1400 && bytes.Length > 640, "under the relay cap, " + bytes.Length);
+        var p = Protocol.Read(bytes, bytes.Length);
+        Check(p != null && p.Type == PacketType.Speech && p.SpeechSeq == 9 && p.SpeechPcm != null
+              && p.SpeechPcm.Length == 640 && p.SpeechPcm[0] == 1 && p.SpeechPcm[639] == 2, "speech round trip");
+        Check(Protocol.Read(bytes, bytes.Length - 1) == null, "short speech dropped");
+        var odd = Protocol.SpeechPacket(1, new byte[] { 1, 2, 3 });
+        var q = Protocol.Read(odd, odd.Length);
+        Check(q != null && q.SpeechPcm.Length == 2 && q.SpeechPcm[0] == 1, "odd byte dropped");
+        Check(SpeechPace.Dropped(1, 4) == 0 && SpeechPace.Resume(1, 4) == 2, "a short gap is still in the ring");
+        Check(SpeechPace.Dropped(1, 20) == 20 - 1 - SpeechPace.Slots && SpeechPace.Resume(1, 20) == 20 - SpeechPace.Slots + 1, "a lapped ring drops only what fell off");
+        var src = new float[32];
+        int n = 0;
+        double pos = 0;
+        var frame = new short[SpeechPace.Frame];
+        int frameN = 0;
+        int samples = 0;
+        for (int i = 0; i < 4800; i++)
+        {
+            int before = frameN;
+            bool full = SpeechPace.Feed(src, ref n, ref pos, 3, 0.5f, frame, ref frameN);
+            int got = frameN - before;
+            if (full) got = SpeechPace.Frame - before;
+            else if (got < 0) got = 0;
+            samples += got;
+        }
+        Check(samples > 1500 && samples < 1700 && frame[0] > 14000 && frame[0] < 18000, "48 kHz stays whole, " + samples + " samples");
+        var play = new SpeechPlay();
+        play.Push(1, new byte[] { 1, 2 });
+        Check(play.Take(false) == null, "playback waits for three frames");
+        play.Push(2, new byte[] { 3, 4 });
+        play.Push(3, new byte[] { 5, 6 });
+        var a = play.Take(false);
+        Check(a != null && a[0] == 1, "plays the first frame");
+        play.Take(false);
+        play.Take(false);
+        play.Push(5, new byte[] { 9, 10 });
+        var hole = play.Take(true);
+        Check(hole != null && hole.Length == SpeechPace.Frame * 2 && hole[0] == 0 && play.Filled == 1, "one missing frame is silence");
+        var after = play.Take(false);
+        Check(after != null && after[0] == 9 && play.Gaps == 0, "the next word follows the silence");
     }
 
     static void StatsRoundTrip()
@@ -1997,6 +2094,7 @@ static class NetTests
             MountPosition = new Vec3(-300.4f, 800.2f, 116f), MountHeading = 270f, Following = 2, Weapon = 0x169F59F7,
             Pose = PoseFlags.Crouching | PoseFlags.Aiming, Shots = 7, AimAt = new Vec3(-310f, 805f, 120.5f), Scenario = 0xAABBCCDD,
             Carrying = 0x11223344, CarryKind = 1, Wet = 200, Dirt = 50, Health = 180, RidingWith = 3, VehicleOwner = 2,
+            Honor = HonorTag.Pack(6),
         };
         var bytes = Protocol.State(s);
         var p = Protocol.Read(bytes, bytes.Length);
@@ -2011,14 +2109,17 @@ static class NetTests
         Check(r.Pose == (PoseFlags.Crouching | PoseFlags.Aiming) && r.Shots == 7 && r.Scenario == 0xAABBCCDD && r.Carrying == 0x11223344
               && r.CarryKind == 1 && r.Wet == 200 && r.Dirt == 50 && r.Health == 180 && r.RidingWith == 3, "pose block");
         Check(r.VehicleOwner == 2, "vehicle owner (bubbles)");
-        var v080 = Protocol.Read(bytes, bytes.Length - 1);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
+        Check(r.Honor == HonorTag.Pack(6) && HonorTag.Trait(r.Honor) == "honorable", "honor line");
+        var noHonor = Protocol.Read(bytes, bytes.Length - 1);   // the packet from before the honor byte
+        Check(noHonor != null && noHonor.State.VehicleOwner == 2 && noHonor.State.Honor == 0, "a state without honor reads it as 0");
+        var v080 = Protocol.Read(bytes, bytes.Length - 2);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
         Check(v080 != null && v080.State.RidingWith == 3 && v080.State.VehicleOwner == 0, "a state without the vehicle owner reads it as 0");
         Near(r.AimAt.Z, 120.5f, "aim point");
         // A state from 0.7.1 (weapon, no pose block) reads with default poses.
-        var v071 = Protocol.Read(bytes, bytes.Length - 29);
+        var v071 = Protocol.Read(bytes, bytes.Length - 30);
         Check(v071 != null && v071.State.Weapon == 0x169F59F7 && v071.State.Pose == PoseFlags.None && v071.State.Carrying == 0, "0.7.1 state");
         // A state from before 0.7.1 (no weapon on the end) still reads, with empty hands.
-        var old = Protocol.Read(bytes, bytes.Length - 29 - 4);
+        var old = Protocol.Read(bytes, bytes.Length - 30 - 4);
         Check(old != null && old.State.Seq == 42 && old.State.Weapon == 0, "old state without the weapon");
     }
 
@@ -2026,7 +2127,7 @@ static class NetTests
     {
         Check(Protocol.Read(new byte[] { 1, 2, 3, 4, 5, 6 }, 6) == null, "bad magic");
         var bytes = Protocol.State(At(1, 5));
-        Check(Protocol.Read(bytes, bytes.Length - 29 - 4 - 3) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
+        Check(Protocol.Read(bytes, bytes.Length - 30 - 4 - 3) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
         var hello = Protocol.Hello("Alice", false);
         Check(Protocol.Read(hello, hello.Length - 2) == null, "truncated name");
         var bad = (byte[])hello.Clone();
@@ -2181,6 +2282,106 @@ static class NetTests
         Check(Carry.Biggest(new[] { float.NaN }) == 0, "a bad size alone still counts");
     }
 
+    static void MissionCombatRules()
+    {
+        Check(MissionCombat.SendFirst(true, false, true, false), "a story mission's own person goes first");
+        Check(!MissionCombat.SendFirst(false, false, true, false), "the same person between missions does not");
+        Check(MissionCombat.SendFirst(false, true, false, false) && MissionCombat.SendFirst(false, false, false, true), "mapped and cutscene parts still go first");
+        Check(!MissionCombat.CanFight(true, MissionRole.Ally, true, true, true), "an ally is never a lock-on target");
+        Check(MissionCombat.CanFight(false, MissionRole.Enemy, true, true, false), "a mapped enemy is, before they hate the host");
+        Check(MissionCombat.CanFight(true, MissionRole.None, false, false, false), "anyone already fighting is");
+        Check(MissionCombat.CanFight(false, MissionRole.None, true, true, true), "an unmapped story person the game already dislikes is");
+        Check(!MissionCombat.CanFight(false, MissionRole.None, true, true, false), "an unmapped story person who doesn't dislike us is not (a companion the map missed)");
+        Check(!MissionCombat.CanFight(false, MissionRole.Neutral, true, true, true), "a mapped neutral stays neutral");
+        Check(MissionCombat.CreditHost(true, MissionRole.None, false), "a fight already on is the host's kill");
+        Check(MissionCombat.CreditHost(false, MissionRole.Enemy, false), "a mapped enemy is the host's kill");
+        Check(MissionCombat.CreditHost(false, MissionRole.None, true), "a blow that already killed the copy is the host's");
+        Check(!MissionCombat.CreditHost(false, MissionRole.None, false), "a quiet unmapped guard stays the guest's hit");
+    }
+
+    static void BrawlAndHitReact()
+    {
+        Check(Brawl.Notice(true, true, false, false) == Brawl.Kind.Knockout, "a knockout wins over a grapple still going");
+        Check(Brawl.Notice(true, false, true, false) == Brawl.Kind.None, "a knockout is sent once");
+        Check(Brawl.Notice(false, true, false, false) == Brawl.Kind.Grapple, "a grapple is sent");
+        Check(Brawl.Notice(false, true, false, true) == Brawl.Kind.None, "a grapple is sent once");
+        Check(HitReact.ReactionMs(false, 0) == 0, "no damage, no flinch");
+        Check(HitReact.ReactionMs(true, 40) == 350, "a punch keeps them down long enough to read");
+        Check(HitReact.ReactionMs(false, 40) == 120, "a bullet is a short pain");
+        Check(BrawlStrike.Open(false, false) && !BrawlStrike.Open(true, false) && !BrawlStrike.Open(false, true), "an ally or a corpse is not punched");
+        Check(BrawlStrike.Fists(0, 9) && BrawlStrike.Fists(9, 9) && !BrawlStrike.Fists(3, 9), "fists are unarmed or no weapon");
+        Check(BrawlStrike.Swing(true, true, true, false, 0, 1000, 0), "a swing with no health loss still counts");
+        Check(!BrawlStrike.Swing(true, true, true, false, 12, 1000, 0), "the trap's own damage is not sent twice");
+        Check(!BrawlStrike.Swing(true, true, true, false, 0, 1000, 800), "the same punch is not sent every frame");
+        Check(BrawlStrike.Swing(true, false, false, true, 0, 2000, 800), "a fist that did mark the ped still counts");
+        Check(BrawlStrike.ShowFight(false, 2, false) && BrawlStrike.ShowFight(false, 0, true) && !BrawlStrike.ShowFight(true, 2, true), "a live fight shows on the other screen");
+        Check(PossePlay.IsLabelKey("SAL1_RIDE_LN1") && !PossePlay.IsLabelKey("You sure about this?"), "a dialogue key is not the sentence");
+        Check(PossePlay.Spoken("SAL1_RIDE_LN1", "You sure about this, Arthur?") == "cap You sure about this, Arthur?", "the key becomes the spoken line");
+        Check(PossePlay.Spoken("You sure about this, Arthur?", null) == "cap You sure about this, Arthur?", "a sentence is kept as the spoken line");
+        Check(PossePlay.Spoken("SAL1_RIDE_LN1", "SAL1_RIDE_LN1") == null, "an unresolved key is not drawn");
+    }
+
+    static void BrawlActionsRoundTrip()
+    {
+        foreach (var kind in new[] { ActionKind.Knockout, ActionKind.Grapple })
+        {
+            var a = Protocol.ActionPacket(new GuestAction { Seq = 4, Kind = kind, EntityId = 18 }, 2);
+            var q = Protocol.Read(a, a.Length);
+            Check(q.To == 2 && q.Action.Seq == 4 && q.Action.Kind == kind && q.Action.EntityId == 18, kind + " crosses the wire");
+        }
+    }
+
+    static void CarryPose()
+    {
+        Check(Carry.Pack(Carry.Shoulder, Carry.PhaseHeld, 0, false) == Carry.Shoulder, "a held body is still kind 1");
+        Check(Carry.Pack(Carry.Horse, Carry.PhaseHeld, 0, false) == Carry.Horse, "a stowed body is still kind 2");
+        byte pickup = Carry.Pack(Carry.Shoulder, Carry.PhasePickup, 0, false);
+        var picking = new PlayerState { Carrying = 1, CarryKind = pickup };
+        Check(Carry.Where(picking) == Carry.Shoulder && Carry.Phase(pickup) == Carry.PhasePickup, "picking a body up is still the shoulder");
+        byte side = Carry.Pack(Carry.Horse, Carry.PhaseStow, 1, true);
+        var stowing = new PlayerState { Carrying = 1, CarryKind = side, Flags = StateFlags.Mounted };
+        Check(Carry.Where(stowing) == Carry.Horse && Carry.Slot(side) == 1 && Carry.Hogtied(side), "left-side hogtie stow");
+        Check(Carry.PhaseOf(4, false) == Carry.PhasePickup && Carry.PhaseOf(6, true) == Carry.PhaseThrow, "pickup and a fast put-down");
+        Check(Carry.PhaseOf(8, false) == Carry.PhaseStow && Carry.PhaseOf(9, false) == Carry.PhaseUnstow && Carry.PhaseOf(7, false) == Carry.PhaseHeld, "on the horse, stowing, taking it off");
+        var shoulder = Carry.Pin(Carry.Shoulder, 0, true, false);
+        var rump = Carry.Pin(Carry.Horse, 0, false, true);
+        var left = Carry.Pin(Carry.Horse, 1, false, true);
+        Check(shoulder.Bone == 14413 && shoulder.Roll == 90f && shoulder.Z < 0.4f, "a person lies across the shoulder bone, not half a metre above the root");
+        Check(rump.Bone == 29245 && rump.Y < -0.4f && rump.Z > 0.3f && rump.Yaw == 90f, "an animal lies across the rump, up on the horse");
+        Check(left.X < -0.3f && left.Yaw == 0f && Carry.Pin(Carry.Horse, 2, false, false).X > 0.3f && rump.X == 0f, "side slots hang on the flanks, the centre one does not");
+        Check(Carry.ConfigIndex(Carry.Shoulder, false) == 0 && Carry.ConfigIndex(Carry.Horse, false) == 2 && Carry.ConfigIndex(Carry.Horse, true) == 1, "a horse stow is not the shoulder pose");
+        Check(Carry.Where(new PlayerState { Carrying = 1, CarryKind = 7 }) == Carry.Nothing, "a broken kind is still nothing");
+    }
+
+    static void NemesisTags()
+    {
+        var plate = NemesisTag.From("Bill Dunn\nEx Navy\nShot you in Valentine", null);
+        Check(plate.Name == "Bill Dunn" && plate.Trait == "Ex Navy" && plate.Grudge == "Shot you in Valentine", "a multiline tag splits");
+        Check(plate.TraitLine == "Ex Navy, Shot you in Valentine", "the line under the name");
+        string line = NemesisTag.Line(12, plate);
+        Check(NemesisTag.TryParse(line, out ushort id, out var back) && id == 12 && back.Name == plate.Name && back.Trait == plate.Trait && back.Grudge == plate.Grudge, "round trip");
+        var plain = NemesisTag.From("Émile - rank 1", null);
+        Check(plain.Name == "Émile - rank 1" && plain.TraitLine.Length == 0 && NemesisTag.Line(3, plain) == "3=Émile - rank 1", "a name on its own is the old line");
+        var extra = NemesisTag.From("Ada", "Ex Navy|Holds a grudge");
+        Check(extra.Trait == "Ex Navy" && extra.Grudge == "Holds a grudge", "tagOf fills the subtitle");
+        string fit = NemesisTag.Fit(new[] { "1=Ada|Ex Navy", new string('x', 2000) }, 20);
+        Check(fit == "1=Ada|Ex Navy", "a line that would not fit is left off whole");
+        var pages = NemesisTag.Pages(new[] { "1=Ada|Kind", "2=Bo|Quiet", "3=Cal" }, 4, 40);
+        Check(pages.Count == 2 && pages[0].StartsWith("@4/2/1") && pages[1].StartsWith("@4/2/2"), "a street of cards splits into pages");
+        var book = new NameBook();
+        Check(!book.Add(pages[1], out _) && book.Add(pages[0], out var ready) && ready.Count == 3 && ready[2].Name == "Bo", "pages assemble in either order");
+        Check(book.Add("9=Old Bill", out var one) && one.Count == 1 && one[9].Name == "Old Bill", "a notice with no page header is the whole list");
+    }
+
+    static void HonorWords()
+    {
+        Check(HonorTag.Pack(6) != 0 && HonorTag.Trait(HonorTag.Pack(6)) == "honorable", "high honor");
+        Check(HonorTag.Trait(HonorTag.Pack(-6)) == "dishonorable", "low honor");
+        Check(HonorTag.Trait(HonorTag.Pack(0)) == "" && HonorTag.Pack(0) != 0, "neither draws no line, and is not the old-packet zero");
+        Check(HonorTag.Trait(0) == "", "an older state packet draws no line");
+        Check(HonorTag.Trait(HonorTag.Pack(80)) == "honorable" && HonorTag.Trait(HonorTag.Pack(-80)) == "dishonorable", "a rank past the ends is clamped");
+    }
+
     // ---- sessions over loopback ----
 
     static readonly Stopwatch Clock = Stopwatch.StartNew();
@@ -2259,8 +2460,14 @@ static class NetTests
     static void WorldCapped()
     {
         var list = new System.Collections.Generic.List<EntityState>();
-        for (ushort i = 1; i <= 70; i++) list.Add(Ent(i, i));
-        Check(Wire(new WorldSnapshot { Seq = 1, Entities = list }, out _).Entities.Count == 48, "capped at 48");
+        for (ushort i = 1; i <= WorldSnapshot.MaxEntities + 20; i++) list.Add(Ent(i, i));
+        Check(Wire(new WorldSnapshot { Seq = 1, Entities = list }, out _).Entities.Count == WorldSnapshot.MaxEntities, "capped");
+        var full = new System.Collections.Generic.List<EntityState>();
+        for (ushort i = 1; i <= WorldSnapshot.MaxEntities; i++) full.Add(Ent(i, i));
+        var crowd = Wire(new WorldSnapshot { Seq = 2, Entities = full }, out var packets);
+        Check(packets.Count >= 1 && packets.Count <= WorldSnapshot.MaxParts && packets.TrueForAll(p => p.Length <= Protocol.WorldPartBudget),
+              "a full crowd still fits the packets: " + packets.Count);
+        Check(crowd.Entities.Count == WorldSnapshot.MaxEntities, "the full crowd arrives");
     }
 
     static void WorldSplitsAcrossPackets()
@@ -2462,6 +2669,11 @@ static class NetTests
         string text = MissionMarkers.Write(capped);
         Check(text.Length <= NoticeMsg.MaxBytes && MissionMarkers.Same(capped, MissionMarkers.Parse(text, 8f)), "they go in one MissionStep notice as they are: " + text.Length);
         Check(MissionMarkers.Write(new System.Collections.Generic.List<Objective>()) == "" && MissionMarkers.Parse("", 8f).Count == 0, "none: an empty notice");
+        string map = MissionMarkers.Pack(capped, false);
+        string line = MissionMarkers.Pack(capped, true);
+        Check(!MissionMarkers.LineMode(map) && MissionMarkers.LineMode(line), "map pins and the yellow line are different notices");
+        Check(MissionMarkers.Same(capped, MissionMarkers.Parse(MissionMarkers.Body(map), 8f)), "the map header is not a coordinate");
+        Check(MissionMarkers.Pack(new System.Collections.Generic.List<Objective>(), true) == "line", "an empty yellow line still says it is the line");
         var odd = MissionMarkers.Parse(string.Join("\n", "1 2", "NaN 1 1", "0 0 5", "1e9 1 1", "zz 1 1", "12.5 -40 3 x"), 8f);
         Check(odd.Count == 1 && odd[0].Position.X == 12.5f && odd[0].Position.Z == 3f && odd[0].Radius == 8f, "bad lines dropped, a newer version's fields left: " + odd.Count);
         Check(MissionMarkers.Parse(string.Join("\n", Enumerable.Repeat("1 2 3", 50)), 8f).Count == Objective.Max, "8 at most");
@@ -2472,6 +2684,115 @@ static class NetTests
         Check(highest <= MissionMarkers.Table + 1 + MissionMarkers.EntrySize * 128, "read past the table: " + highest);
         ints[MissionMarkers.Table] = -3;
         Check(MissionMarkers.Read(gi, gf, near, 8f).Count == 0, "negative count");
+    }
+
+    static void MissionBlipsChoose()
+    {
+        Check(System.Array.IndexOf(MissionBlips.YellowStyles, "BLIP_STYLE_OBJECTIVE") >= 0, "the yellow objective style is one we read");
+        Check(System.Array.IndexOf(MissionBlips.YellowStyles, "BLIP_STYLE_ENEMY") < 0, "enemy blips are not mission objectives");
+        var near = new Vec3(0, 0, 0);
+        var seen = new System.Collections.Generic.List<MissionBlips.Seen>
+        {
+            new MissionBlips.Seen { Handle = 1, Ours = true, Position = new Vec3(10, 0, 0) },
+            new MissionBlips.Seen { Handle = 0, Position = new Vec3(12, 0, 0) },
+            new MissionBlips.Seen { Handle = 2, Position = new Vec3(0, 0, 5) },
+            new MissionBlips.Seen { Handle = 3, Position = new Vec3(float.NaN, 1, 1) },
+            new MissionBlips.Seen { Handle = 4, Position = new Vec3(100.04f, 0, 0) },
+            new MissionBlips.Seen { Handle = 5, Position = new Vec3(100.2f, 0, 0) },
+            new MissionBlips.Seen { Handle = 6, Position = new Vec3(400, 0, 0) },
+        };
+        var list = MissionBlips.Choose(seen, near, 8f);
+        Check(list.Count == 2 && list[0].Position.X == 100f && list[1].Position.X == 400f, "ours, empty, origin and a bad number dropped; a twin within 3 m kept once: " + list.Count);
+        Check(MissionMarkers.Same(list, MissionBlips.Choose(seen, near, 8f)), "the same blips read the same");
+        seen.Clear();
+        for (int i = 0; i < 12; i++) seen.Add(new MissionBlips.Seen { Handle = 10 + i, Position = new Vec3((12 - i) * 50f, 0, 0) });
+        var capped = MissionBlips.Choose(seen, near, 8f);
+        Check(capped.Count == Objective.Max && capped[0].Position.X == 50f && capped[7].Position.X == 400f,
+              "the 8 nearest, then by position: " + capped.Count);
+        Check(MissionBlips.Choose(null, near, 8f).Count == 0, "nothing seen");
+        var line = MissionBlips.Choose(new System.Collections.Generic.List<MissionBlips.Seen>
+        {
+            new MissionBlips.Seen { Handle = 2, Position = new Vec3(5, 0, 0) },
+            new MissionBlips.Seen { Handle = 3, Route = true, Position = new Vec3(800, 0, 0) },
+        }, near, 8f, true);
+        Check(line.Count == 1 && line[0].Position.X == 800f, "a camp dot is not the yellow line: " + line.Count);
+        var plain = MissionBlips.Choose(new System.Collections.Generic.List<MissionBlips.Seen>
+        {
+            new MissionBlips.Seen { Handle = 2, Position = new Vec3(5, 0, 0) },
+        }, near, 8f, true);
+        Check(plain.Count == 1 && plain[0].Position.X == 5f, "with no line marked, the yellow pin is still shared");
+        var camp = new Vec3(-129f, -24f, 95f);
+        var camps = new[] { camp };
+        Check(MissionBlips.CampDot(new Vec3(-128.9f, -31.7f, 95.1f), false, camps), "a plain dot at camp is not her line");
+        Check(!MissionBlips.CampDot(new Vec3(-128.9f, -31.7f, 95.1f), true, camps), "the yellow line stays even when it sits on someone at camp");
+        Check(!MissionBlips.CampDot(new Vec3(-300f, 800f, 118f), false, camps), "the saloon is not camp");
+    }
+
+    static void MissionBlipLayout()
+    {
+        const int stride = 0x300;
+        long basis = 0x200000;
+        long first = basis + 2 * stride, second = basis + 7 * stride;
+        int size;
+        Check(MissionBlips.TryStride(first, 2, second, 7, out size) && size == stride, "two addresses in one array give the object size");
+        Check(!MissionBlips.TryStride(first, 2, second, 2, out size), "one slot is not a stride");
+        Check(!MissionBlips.TryStride(first, 2, first + 5, 7, out size), "a gap that is not a whole object is ignored");
+        Check(!MissionBlips.TryStride(first, 2, first + 0x10, 3, out size), "an object smaller than a marker is ignored");
+        Check(MissionBlips.Slot(0x5F02) == 0x5F && MissionBlips.Slot(0) == -1, "the handle's slot is its high byte");
+        var a = new byte[16];
+        var b = new byte[16];
+        Array.Copy(BitConverter.GetBytes(80f), 0, a, 4, 4);
+        Array.Copy(BitConverter.GetBytes(120f), 0, a, 8, 4);
+        Array.Copy(BitConverter.GetBytes(40f), 0, a, 12, 4);
+        Array.Copy(BitConverter.GetBytes(80f), 0, b, 4, 4);
+        Array.Copy(BitConverter.GetBytes(180f), 0, b, 8, 4);
+        Array.Copy(BitConverter.GetBytes(40f), 0, b, 12, 4);
+        Check(MissionBlips.SharedFloat3(a, 80f, 120f, 40f, b, 80f, 180f, 40f, 0.05f) == 4, "each marker's own position, at the same offset");
+        Check(MissionBlips.SharedFloat2(a, 80f, 120f, b, 80f, 180f, 1f) == 4, "x and y still match when the game has rewritten z");
+        a[12] = a[13] = a[14] = a[15] = 0;
+        Check(MissionBlips.SharedFloat3(a, 80f, 120f, 40f, b, 80f, 180f, 40f, 0.05f) < 0, "a rewritten z is not the full position");
+        Check(MissionBlips.SharedFloat2(a, 80f, 120f, b, 80f, 180f, 1f) == 4, "x and y are enough once z is gone");
+        Check(MissionBlips.SharedFloat3(a, 1f, 2f, 3f, b, 80f, 180f, 40f, 0f) == -1, "a position that is not there");
+        Array.Copy(BitConverter.GetBytes(0xA1B2C3u), 0, a, 0, 4);
+        Array.Copy(BitConverter.GetBytes(0xA1B2C3u), 0, b, 0, 4);
+        Check(MissionBlips.SharedU32(a, b, 0xA1B2C3u) == 0, "the style hash sits at the same place in both");
+        Check(MissionBlips.SharedU32(a, b, 0) == -1 && MissionBlips.SharedU32(null, b, 1) == -1, "no hash, or no block");
+        var wideA = new byte[24];
+        var wideB = new byte[24];
+        Array.Copy(BitConverter.GetBytes(80f), 0, wideA, 4, 4);
+        Array.Copy(BitConverter.GetBytes(120f), 0, wideA, 12, 4);
+        Array.Copy(BitConverter.GetBytes(80f), 0, wideB, 4, 4);
+        Array.Copy(BitConverter.GetBytes(180f), 0, wideB, 12, 4);
+        int at, step;
+        bool shifted;
+        Check(MissionBlips.TryPos(wideA, 80f, 120f, 40f, wideB, 80f, 180f, 40f, 1f, out at, out step, out shifted)
+              && at == 4 && step == 8 && !shifted, "a float in each 8-byte slot is still the position");
+        Array.Copy(BitConverter.GetBytes(10f), 0, wideA, 4, 4);
+        Array.Copy(BitConverter.GetBytes(20f), 0, wideA, 8, 4);
+        Array.Copy(BitConverter.GetBytes(10f), 0, wideB, 4, 4);
+        Array.Copy(BitConverter.GetBytes(80f), 0, wideB, 8, 4);
+        Check(MissionBlips.TryPos(wideA, 80f, 120f, 0f, wideB, 80f, 180f, 0f, 1f, out at, out step, out shifted)
+              && shifted && at == 4 && step == 4, "a shared origin still leaves the distance between the two markers");
+    }
+
+    static void PartyResumeRules()
+    {
+        var roster = new System.Collections.Generic.HashSet<byte> { 1, 2, 4 };
+        var keep = PartyResume.StillHere(new byte[] { 2, 2, 9, 1, 4, 0 }, roster, 1);
+        Check(keep.Count == 2 && keep[0] == 2 && keep[1] == 4, "host, a duplicate and someone who left are dropped");
+        Check(PartyResume.StillHere(null, roster, 1).Count == 0, "no members");
+        Check(!PartyResume.AcceptInvite(true, 7, 7), "already in this party: the repeat invite is ignored");
+        Check(PartyResume.AcceptInvite(false, 7, 7), "session cleared: the same party id is a reconnect");
+        Check(PartyResume.AcceptInvite(true, 7, 8), "a different party is a new join");
+        Check(!PartyResume.AcceptInvite(false, 0, 0), "party id 0 is not a party");
+    }
+
+    static void JoinGuardWaits()
+    {
+        Check(!JoinGuard.Wait(false, false), "no cutscene: connect and take the host's story");
+        Check(JoinGuard.Wait(true, false), "a story anim scene holds it");
+        Check(JoinGuard.Wait(false, true), "the game's intro cutscene holds it");
+        Check(JoinGuard.Wait(true, true), "both hold it");
     }
 
     static void EntityIdsStable()

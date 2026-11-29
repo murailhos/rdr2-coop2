@@ -65,6 +65,7 @@ namespace RDR2Coop.Mod
         int _swapStep, _leftRepeats;
         long _swapMs;
         byte _host;
+        bool _joinHeld;   // an intro or story cutscene is holding the switch into the host's story
         readonly Func<byte, PlayerState?> _stateOf;
 
         public HostWorld(Func<byte, PlayerState?> stateOf) { _stateOf = stateOf; }
@@ -194,6 +195,17 @@ namespace RDR2Coop.Mod
                 return;
             }
             if (_connectedMs < 0) _connectedMs = now;
+            // Not while an intro or story cutscene is on: the restore restarts the scripts under it.
+            if (!InHostStory && (_g == G.Off || _g == G.Asking) && JoinGuard.Wait(MissionProbe.InMissionScene, CutsceneGate.GameCutscene()))
+            {
+                if (!_joinHeld)
+                {
+                    _joinHeld = true;
+                    CoopScript.Log("host world: join held: an intro or story cutscene is playing: taking their story when it ends");
+                }
+                return;
+            }
+            if (_joinHeld) { _joinHeld = false; CoopScript.Log("host world: the cutscene is over: their story can be taken"); }
             if (_g == G.Off && !InHostStory && now - _connectedMs > JoinAfterMs && Idle())
             {
                 if (!Ready()) { CoopScript.Log("host world: this game's globals don't match the 1491.50 layout: staying in our own world"); On = false; return; }
@@ -560,7 +572,8 @@ namespace RDR2Coop.Mod
         // ---- helpers -------------------------------------------------------------------------------------------
 
         static bool Idle() =>
-            MissionProbe.GInt(MissionRunning) == -1 && !MissionProbe.InMissionScene && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT()
+            MissionProbe.GInt(MissionRunning) == -1 && !JoinGuard.Wait(MissionProbe.InMissionScene, CutsceneGate.GameCutscene())
+            && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT()
             && Game.Player.Character.Exists() && !ENTITY.IS_ENTITY_DEAD(Game.Player.Character.Handle)
             && MISC._GET_STATUS_OF_SAVEGAME_OPERATION(0) != 1 && MISC._GET_STATUS_OF_SAVEGAME_OPERATION(1) != 1;
 

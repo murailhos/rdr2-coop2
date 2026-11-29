@@ -41,6 +41,31 @@ namespace RDR2Coop.Net
         public static string Write(List<Objective> list) =>
             string.Join("\n", list.Take(Objective.Max).Select(o => WaypointNotice.Encode(o.Position)));
 
+        // "map" is her pause map: the mission pins, with no line through them.
+        // "line" is the yellow objective route while a story mission is running.
+        // A notice with neither word is the older list, and it is drawn as pins.
+        public static string Pack(List<Objective> list, bool line)
+        {
+            string body = Write(list);
+            return (line ? "line" : "map") + (body.Length == 0 ? "" : "\n" + body);
+        }
+
+        public static bool LineMode(string text) => Head(text) == "line";
+
+        public static string Body(string text)
+        {
+            if (Head(text) != "line" && Head(text) != "map") return text ?? "";
+            int n = (text ?? "").IndexOf('\n');
+            return n < 0 ? "" : text.Substring(n + 1);
+        }
+
+        static string Head(string text)
+        {
+            string t = text ?? "";
+            int n = t.IndexOf('\n');
+            return (n < 0 ? t : t.Substring(0, n)).Trim();
+        }
+
         // A host's notice back into markers: bad lines are dropped (fields a newer version adds are skipped), 8 at most.
         public static List<Objective> Parse(string text, float radius)
         {

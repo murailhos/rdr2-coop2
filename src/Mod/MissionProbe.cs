@@ -31,6 +31,7 @@ namespace RDR2Coop.Mod
         bool _checkedGlobal;
 
         public string Running { get; private set; }   // null when no story mission runs
+        public static string RunningName { get; private set; }
 
         // Global indices from the 1491.50 scripts (Global_N.f_k = N + k;
         // Global_N[i /*size*/].f_k = N + 1 + size * i + k). Only used once the
@@ -41,6 +42,31 @@ namespace RDR2Coop.Mod
 
         public static bool GlobalsOk { get; private set; }
         public static bool InMissionScene { get; private set; }   // a story cutscene (anim scene) is playing
+        // Set once the host has sent the scene. Later frames read the scene handle only:
+        // another native in that tick is what closes her (SAL1_INT, 0xc0000005 in NativeCall).
+        public static bool HostQuiet { get; private set; }
+        static int _quietReleaseAt, _settleUntil;
+        // A few seconds after a story scene: handles in the mission script are still
+        // being torn down. Asking the game about them is the access violation.
+        public static bool SceneSettling => _settleUntil != 0 && unchecked(Environment.TickCount - _settleUntil) < 0;
+        // The frame a story script starts or stops. A checkpoint retry is that frame,
+        // and the rest of the tick on it closed both games.
+        public static bool RestartHold => _restartUntil != 0 && unchecked(Environment.TickCount - _restartUntil) < 0;
+        public static bool ScriptStarted { get; private set; }
+        static int _restartUntil;
+        static bool _scriptGone;
+        public static void HoldRestart()
+        {
+            int until = Environment.TickCount + 8000;
+            if (_restartUntil == 0 || unchecked(until - _restartUntil) > 0) _restartUntil = until;
+        }
+        public static void BeginQuiet()
+        {
+            if (!InMissionScene) return;
+            if (!HostQuiet) _quietReleaseAt = 0;
+            HostQuiet = true;
+        }
+        public static int Checkpoint { get; private set; } = -1;  // the stage engine's checkpoint, -1 when it has none
         public static int Scene { get; private set; }             // ... its anim scene
         public static string SceneLabel { get; private set; }     // ... and label (cutscene@<label>)
         // Testing ([Testing] CutsceneAsStory, Mod/CutsceneTest.cs): a scene the test plays counts as a story cutscene of TestMission.
@@ -62,6 +88,35 @@ namespace RDR2Coop.Mod
         // Returns true when the running mission changed.
         public bool Tick(long now)
         {
+            ScriptStarted = false;
+            if (HostQuiet)
+            {
+                // No anim natives here. A checkpoint change during SAL1_INT was treated as
+                // the scene ending, and the full tick about 11 seconds in closed her.
+                // Only a cleared scene handle or a cleared label ends it. A different
+                // label is the next scene: stay quiet. Two seconds later the yellow line
+                // is read again.
+                int scene = TestScene != 0 ? TestScene : GlobalsOk ? GInt(SceneHandle) : 0;
+                string label = scene == 0 ? null : GlobalText(SceneLabelGlobal, 24);
+                bool over = scene == 0 || (label != null && label.Length == 0);
+                if (!over)
+                {
+                    _quietReleaseAt = 0;
+                    if (scene != 0) Scene = scene;
+                    return false;
+                }
+                if (_quietReleaseAt == 0) _quietReleaseAt = Environment.TickCount;
+                if (unchecked(Environment.TickCount - _quietReleaseAt) < 2000) return false;
+                HostQuiet = false;
+                InMissionScene = false;
+                Scene = 0;
+                SceneLabel = null;
+                _settleUntil = Environment.TickCount + 5000;
+                if (_lastScene != null) CoopScript.Log($"story cutscene over: {_lastScene}");
+                _lastScene = null;
+                CoopScript.StartTrace();
+                return false;
+            }
             if (!_checkedGlobal)
             {
                 _checkedGlobal = true;
@@ -80,18 +135,35 @@ namespace RDR2Coop.Mod
                 }
 #endif
             }
+            if (RestartHold)
+            {
+                if (now - _lastCheckMs >= 1000) { _lastCheckMs = now; NoteRunning(); }
+                return false;
+            }
             if (GlobalsOk) ReadStage();
-            if (GlobalsOk && _storyMission && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
+            if (GlobalsOk && _storyMission && !InMissionScene && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
             if (now - _lastCheckMs < 1000) return false;
             _lastCheckMs = now;
+            return NoteRunning();
+        }
 
+        bool NoteRunning()
+        {
             string running = null;
             foreach (var m in _missions)
                 if (SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(m.hash) > 0) { running = m.name; break; }
             _storyMission = running != null;
             if (running == Running) return false;
+            bool stopped = running == null && Running != null;
+            bool cameBack = running != null && Running == null && _scriptGone;
             CoopScript.Log(running != null ? $"story mission running: {running}" : $"story mission ended: {Running}");
-            Running = running;
+            // The first start of a mission is the ride. A stop is the fail screen,
+            // and the next start is the checkpoint retry: that frame closed both games.
+            if (stopped || cameBack) HoldRestart();
+            if (stopped) _scriptGone = true;
+            else if (running != null) _scriptGone = false;
+            ScriptStarted = running != null;
+            Running = RunningName = running;
             return true;
         }
 
@@ -112,11 +184,33 @@ namespace RDR2Coop.Mod
                 _lastScene = label;
             }
             int checkpoint = GInt(StageInfo + 9);
+            if (checkpoint >= -1 && checkpoint < 64) Checkpoint = checkpoint;
             if (checkpoint != _lastCheckpoint && checkpoint >= -1 && checkpoint < 64)
             {
                 CoopScript.Log($"mission stage: record {GInt(StageInfo + 8)}, checkpoint {checkpoint}, next {GInt(StageInfo + 10)}");
                 _lastCheckpoint = checkpoint;
             }
+        }
+
+        // Controls of the mission prompts near a point: a guest doing her step presses these as her.
+        public static List<uint> PromptControlsNear(RDR2.Math.Vector3 at, float radius)
+        {
+            var list = new List<uint>();
+            if (!GlobalsOk) return list;
+            int count = Math.Min(Math.Max(GInt(PromptTable), 0), 64);
+            for (int n = 0; n < count && list.Count < 3; n++)
+            {
+                int b = PromptTable + 1 + PromptSize * n;
+                int prompt = GInt(b + 3);
+                if (prompt == 0 || !HUD._UI_PROMPT_IS_VALID(prompt) || !HUD._UI_PROMPT_IS_ACTIVE(prompt)) continue;
+                uint control = (uint)GInt(b + 4);
+                if (control == 0 || list.Contains(control)) continue;
+                var p = GVec(b + 6);
+                float reach = Math.Max(radius, GFloat(b + 9) + 3f);
+                if (at.DistanceTo(p) > reach) continue;
+                list.Add(control);
+            }
+            return list;
         }
 
         // Log-only for now: the mission's interaction prompts (talk, loot...)
