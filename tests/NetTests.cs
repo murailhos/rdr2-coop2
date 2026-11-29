@@ -2315,6 +2315,11 @@ static class NetTests
         Check(!BrawlStrike.Swing(true, true, true, false, 0, 1000, 800), "the same punch is not sent every frame");
         Check(BrawlStrike.Swing(true, false, false, true, 0, 2000, 800), "a fist that did mark the ped still counts");
         Check(BrawlStrike.ShowFight(false, 2, false) && BrawlStrike.ShowFight(false, 0, true) && !BrawlStrike.ShowFight(true, 2, true), "a live fight shows on the other screen");
+        Check(BrawlStrike.Tackle(true, true, false, true, false), "a tackle that ragdolls the ped still counts");
+        Check(BrawlStrike.Tackle(true, true, false, false, true), "a lunge at the ped still counts");
+        Check(!BrawlStrike.Tackle(true, false, false, true, true), "a tackle needs that ped as the target");
+        Check(!BrawlStrike.Tackle(false, true, true, true, true), "an ally is not tackled");
+        Check(BrawlStrike.Again(1000, 0) && BrawlStrike.Again(1000, 200) && !BrawlStrike.Again(1000, 500), "the hold is sent again while it lasts");
         Check(PossePlay.IsLabelKey("SAL1_RIDE_LN1") && !PossePlay.IsLabelKey("You sure about this?"), "a dialogue key is not the sentence");
         Check(PossePlay.Spoken("SAL1_RIDE_LN1", "You sure about this, Arthur?") == "cap You sure about this, Arthur?", "the key becomes the spoken line");
         Check(PossePlay.Spoken("You sure about this, Arthur?", null) == "cap You sure about this, Arthur?", "a sentence is kept as the spoken line");

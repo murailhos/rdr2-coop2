@@ -60,6 +60,15 @@ namespace RDR2Coop.Mod
             int until = Environment.TickCount + 8000;
             if (_restartUntil == 0 || unchecked(until - _restartUntil) > 0) _restartUntil = until;
         }
+
+        // A checkpoint number moving while the script keeps running (the saloon
+        // door) is the same class of bad handle. Shorter than a retry: she is
+        // still in the mission, and the link stays up.
+        public static void HoldBrief()
+        {
+            int until = Environment.TickCount + 4000;
+            if (_restartUntil == 0 || unchecked(until - _restartUntil) > 0) _restartUntil = until;
+        }
         public static void BeginQuiet()
         {
             if (!InMissionScene) return;
@@ -141,6 +150,7 @@ namespace RDR2Coop.Mod
                 return false;
             }
             if (GlobalsOk) ReadStage();
+            if (RestartHold) return false;
             if (GlobalsOk && _storyMission && !InMissionScene && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
             if (now - _lastCheckMs < 1000) return false;
             _lastCheckMs = now;
@@ -187,8 +197,14 @@ namespace RDR2Coop.Mod
             if (checkpoint >= -1 && checkpoint < 64) Checkpoint = checkpoint;
             if (checkpoint != _lastCheckpoint && checkpoint >= -1 && checkpoint < 64)
             {
+                bool advance = _lastCheckpoint >= -1 && _storyMission;
                 CoopScript.Log($"mission stage: record {GInt(StageInfo + 8)}, checkpoint {checkpoint}, next {GInt(StageInfo + 10)}");
                 _lastCheckpoint = checkpoint;
+                if (advance)
+                {
+                    HoldBrief();
+                    CoopScript.Log("mission stage: holding the tick while the checkpoint settles");
+                }
             }
         }
 

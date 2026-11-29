@@ -4,6 +4,14 @@ Servers and players must run the same protocol version; when it changes, update
 the server's relay.py together with the mod.
 
 ## Unreleased
+- Arriving at the saloon advances the checkpoint while the mission script
+  keeps running. That tick now waits four seconds before it asks about the
+  script's people again. The same question on that frame closed her.
+- Her speakers go out only while Arthur or Lenny (or Dutch or Molly) is
+  actually speaking. Between lines the room stays on her machine. The guest
+  moves those two mouths for the same stretch. A guest's tackle of a stranger
+  is sent again while it lasts, and her ped goes down into the hold. A liked
+  stranger is no longer treated as one of the gang.
 - A late tick used to keep only the newest slice of her voice and play it
   against the previous word. The listener now keeps eight slices, and a
   missing one is silence of that length. This is still her speakers, not a

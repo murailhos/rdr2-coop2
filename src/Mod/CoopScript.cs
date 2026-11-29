@@ -985,7 +985,7 @@ namespace RDR2Coop.Mod
             // Her speakers, for the whole mission. Not gated on "someone is talking":
             // that question is what closed her when Lenny spoke. Half a second after
             // the card, so it is not on the tick that used to die.
-            _speech.Tick(_link, true, MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling || _posse.FreshMission(500));
+            _speech.Tick(_link, _posse.Heard, MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling || _posse.FreshMission(500));
             Trace("tick: enRage link");
             _enrage.Tick(_link, _down.IsDown, now);
             if (bubble) { if (_linked.Contains(_link.HostId) && !TableGames.Busy) _enrage.DrawNames(_link.HostId, BubbleMirror(_link.HostId).HandleOf); }

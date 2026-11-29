@@ -29,6 +29,7 @@ namespace RDR2Coop.Mod
         readonly object _wave = new object();
         string _note, _fail;
         bool _saidSend, _saidHear, _missing, _oldMap;
+        int _helperAt;
         int _capFailAt = int.MinValue;
         int _lastSeq, _dropped, _saidDrop;
         MemoryMappedFile _map;
@@ -41,7 +42,8 @@ namespace RDR2Coop.Mod
             catch (Exception) { }
         }
 
-        // The whole mission, not only while a ped reports that it is talking.
+        // Keeps the listener process up for the mission. Frames go out only
+        // while someone is actually speaking (Tick).
         public void Mission(ServerLink link)
         {
             if (!Sync.Speech || link == null || !link.IAmHost || link.State != LinkState.Connected) return;
@@ -53,9 +55,6 @@ namespace RDR2Coop.Mod
             EnsureCapture();
             if (_note != null) { CoopScript.Log(_note); _note = null; }
             if (_fail != null) { CoopScript.Log("speech tap: " + _fail); _fail = null; _capFailAt = Environment.TickCount; }
-            try { if (_view != null) _view.Write(0, 1); }
-            catch (Exception) { }
-            SendReady(link);
         }
 
         bool _missionSaid;
@@ -75,15 +74,36 @@ namespace RDR2Coop.Mod
             // "someone is talking" is what left the listener off for the ride.
             if (!mission || quiet)
             {
+                _live = false;
                 Arm(false);
                 if (!mission) StopCapture();
                 return;
             }
-            if (!talking) Arm(true);
             EnsureCapture();
-            try { if (_view != null) _view.Write(0, 1); }
-            catch (Exception) { }
+            if (!talking)
+            {
+                if (_live) { _live = false; Arm(false); }
+                return;
+            }
+            if (!_live)
+            {
+                _live = true;
+                CatchUp();
+                CoopScript.Log("speech tap: a line is playing, sending that");
+            }
+            Arm(true);
             SendReady(link);
+        }
+
+        bool _live;
+
+        void CatchUp()
+        {
+            try
+            {
+                if (_view != null && _view.ReadInt32(8) == SpeechPace.Magic) _lastSeq = _view.ReadInt32(4);
+            }
+            catch (Exception) { }
         }
 
         void SendReady(ServerLink link)
@@ -126,9 +146,16 @@ namespace RDR2Coop.Mod
             if (_view == null) return false;
             if (_view.ReadInt32(8) != SpeechPace.Magic)
             {
-                if (!_oldMap) { _oldMap = true; Note("speech tap: the listener is still the one-slot build"); }
+                // The listener writes the mark after the device starts. The first
+                // read of a new process is not an old build.
+                if (!_oldMap && _helperAt != 0 && unchecked(Environment.TickCount - _helperAt) > 2000)
+                {
+                    _oldMap = true;
+                    Note("speech tap: the listener is still the one-slot build");
+                }
                 return false;
             }
+            _oldMap = false;
             uint write = (uint)_view.ReadInt32(4);
             if (write == 0 || write == (uint)_lastSeq) return false;
             int lost = SpeechPace.Dropped((uint)_lastSeq, write);
@@ -190,6 +217,8 @@ namespace RDR2Coop.Mod
                     CreateNoWindow = true,
                     UseShellExecute = false
                 });
+                _helperAt = Environment.TickCount;
+                _oldMap = false;
                 CoopScript.Log("speech tap: starting the listener (" + exe + ")");
                 Note("speech tap: listening beside the game");
             }

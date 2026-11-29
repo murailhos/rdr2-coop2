@@ -33,13 +33,14 @@ namespace RDR2Coop.Mod
         readonly HashSet<string> _refused = new HashSet<string>();
         readonly List<(byte who, int which)> _due = new List<(byte, int)>();
         uint _greet, _antag, _whistle;
-        long _lipsMs = -1000, _lipsSend = -1000;
+        long _lipsMs = -1000, _lipsSend = -1000, _heardUntil;
         string _lipsSent;
         bool _lipsPlayer, _lipsWas, _guestLips;
         PossePlay.Speaker[] _lips;
         int _lipsUntil, _lookMs, _mood;
         bool _moodReady;
         int _lipsFail;
+        int _faceArthur, _faceOther;
         string _caption, _capSent;
         int _captionUntil, _capSend;
         uint _capMiss;
@@ -120,9 +121,9 @@ namespace RDR2Coop.Mod
                     if (!FreshMission(20000)) WatchSnap(link, myPed);
                     // Her speakers, from this block: it is the one that kept running
                     // while the other audio tick never started the listener.
-                    if (!FreshMission(2000) && speech != null) speech.Mission(link);
                     if (!FreshMission(2000)) ShareLine(link, myPed, now);
                     else Heard = false;
+                    if (!FreshMission(2000) && speech != null) speech.Mission(link);
                     if (_sendFailAt != 0 && unchecked(Environment.TickCount - _sendFailAt) >= 0)
                     {
                         _sendFailAt = 0;
@@ -277,42 +278,93 @@ namespace RDR2Coop.Mod
             Heard = false;
         }
 
-        // Arthur's line, or the one companion who is speaking. The text is the
-        // subtitle the guest draws.
+        // Arthur, or Lenny (and the other named riders) while a line is actually
+        // playing. The room stays off the wire between lines. Mouths use the
+        // same two peds. This does not ask every ped in the conversation.
         void ShareLine(ServerLink link, int myPed, long now)
         {
             if (now - _lipsMs < 400 || myPed == 0) return;
             _lipsMs = now;
+            bool player = false;
+            int other = 0;
             string cap = null;
             try
             {
-                if (AUDIO.IS_ANY_SPEECH_PLAYING(myPed)) cap = CaptionOf(myPed, true);
-                if (cap == null)
+                player = AUDIO.IS_ANY_SPEECH_PLAYING(myPed);
+                other = SpeakerNear(myPed);
+                if (player) cap = CaptionOf(myPed, true);
+                else if (other != 0) cap = CaptionOf(other, false);
+            }
+            catch (Exception) { cap = null; player = false; other = 0; }
+            bool live = player || other != 0;
+            if (live) _heardUntil = now + 800;
+            Heard = live || unchecked(now - _heardUntil) < 0;
+            var who = new List<PossePlay.Speaker>();
+            if (other != 0)
+            {
+                try
                 {
-                    int other = SpeakingNear(myPed);
-                    if (other != 0) cap = CaptionOf(other, false);
+                    var p = ENTITY.GET_ENTITY_COORDS(other, true, false);
+                    who.Add(new PossePlay.Speaker { Model = ENTITY.GET_ENTITY_MODEL(other), X = p.X, Y = p.Y, Z = p.Z });
+                }
+                catch (Exception) { }
+            }
+            string line = PossePlay.LipsLine(player, who.ToArray());
+            if (!live)
+            {
+                if (_lipsSent != "lips 0 0")
+                {
+                    _lipsSent = "lips 0 0";
+                    _lipsWas = false;
+                    link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, _lipsSent);
                 }
             }
-            catch (Exception) { cap = null; }
-            if (cap == null) return;
-            ShareCaption(link, cap, true, now);
+            else if (line != _lipsSent || now - _lipsSend >= 500)
+            {
+                _lipsSent = line;
+                _lipsSend = now;
+                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+                if (!_lipsWas) CoopScript.Log(player ? "mission speech: arthur is talking" : "mission speech: a companion is talking");
+                _lipsWas = true;
+            }
+            if (cap != null) ShareCaption(link, cap, true, now);
         }
 
-        // One companion who is actually speaking. Not a sweep of every ped in
-        // the conversation: that sweep closed her.
-        static int SpeakingNear(int myPed)
+        // Lenny, Dutch, Molly, or someone riding in Arthur's group. A stranger
+        // talking in the street does not open her speakers.
+        static int SpeakerNear(int myPed)
         {
             var me = ENTITY.GET_ENTITY_COORDS(myPed, true, false);
             var list = EntityScan.Peds(new[] { me }, 30f);
+            int group = PLAYER.GET_PLAYER_GROUP(PLAYER.PLAYER_ID());
             int seen = 0;
             for (int i = 0; i < list.Count && seen < 6; i++)
             {
                 int h = list[i];
                 if (h == 0 || h == myPed || ENTITY.IS_ENTITY_DEAD(h)) continue;
                 seen++;
-                if (AUDIO.IS_ANY_SPEECH_PLAYING(h)) return h;
+                uint model = ENTITY.GET_ENTITY_MODEL(h);
+                bool voice = VoiceModel(model) || PED.IS_PED_GROUP_MEMBER(h, group, false);
+                if (voice && AUDIO.IS_ANY_SPEECH_PLAYING(h)) return h;
             }
             return 0;
+        }
+
+        static uint[] _voice;
+        static bool VoiceModel(uint model)
+        {
+            if (model == 0) return false;
+            if (_voice == null)
+            {
+                _voice = new[]
+                {
+                    MISC.GET_HASH_KEY("CS_Lenny"), MISC.GET_HASH_KEY("CS_lenny"), MISC.GET_HASH_KEY("Lenny"),
+                    MISC.GET_HASH_KEY("CS_Dutch"), MISC.GET_HASH_KEY("CS_dutch"), MISC.GET_HASH_KEY("Dutch"),
+                    MISC.GET_HASH_KEY("CS_MollyOshea"), MISC.GET_HASH_KEY("MollyOshea"),
+                };
+            }
+            for (int i = 0; i < _voice.Length; i++) if (_voice[i] != 0 && _voice[i] == model) return true;
+            return false;
         }
 
         // Her mission plays the line on her peds. The playing line's hash is the subtitle,
@@ -543,7 +595,11 @@ namespace RDR2Coop.Mod
 
         void Mouths(ServerLink link, IDictionary<byte, Puppet> puppets)
         {
-            if (link.IAmHost || _lipsUntil == 0 || unchecked(Environment.TickCount - _lipsUntil) >= 0) return;
+            if (link.IAmHost || _lipsUntil == 0 || unchecked(Environment.TickCount - _lipsUntil) >= 0)
+            {
+                if (!link.IAmHost) ClearFace();
+                return;
+            }
             try
             {
                 if (!_moodReady)
@@ -555,7 +611,7 @@ namespace RDR2Coop.Mod
                 if (_lipsPlayer && puppets != null && puppets.TryGetValue(link.HostId, out var hp) && hp.Exists)
                 {
                     arthur = hp.Handle;
-                    PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(arthur, (uint)_mood, 6);
+                    Face(arthur);
                 }
                 int other = 0;
                 if (_lips != null)
@@ -564,10 +620,12 @@ namespace RDR2Coop.Mod
                     {
                         int ped = Near(_lips[i]);
                         if (ped == 0) continue;
-                        PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(ped, (uint)_mood, 6);
+                        Face(ped);
                         if (other == 0) other = ped;
                     }
                 }
+                _faceArthur = arthur;
+                _faceOther = other;
                 if (arthur != 0 && other != 0 && unchecked(Environment.TickCount - _lookMs) > 1500)
                 {
                     _lookMs = Environment.TickCount;
@@ -579,6 +637,26 @@ namespace RDR2Coop.Mod
             {
                 if (_lipsFail++ == 0) CoopScript.Log("speech mouths failed: " + ex.Message);
             }
+        }
+
+        void Face(int ped)
+        {
+            if (ped == 0) return;
+            PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(ped, (uint)_mood, 6);
+            PED.SET_FACIAL_IDLE_ANIM_OVERRIDE(ped, "mood_talking_normal", "face_human@gen_male@base");
+        }
+
+        void ClearFace()
+        {
+            if (_faceArthur == 0 && _faceOther == 0) return;
+            try
+            {
+                if (_faceArthur != 0 && ENTITY.DOES_ENTITY_EXIST(_faceArthur)) PED.CLEAR_FACIAL_IDLE_ANIM_OVERRIDE(_faceArthur);
+                if (_faceOther != 0 && _faceOther != _faceArthur && ENTITY.DOES_ENTITY_EXIST(_faceOther)) PED.CLEAR_FACIAL_IDLE_ANIM_OVERRIDE(_faceOther);
+            }
+            catch (Exception) { }
+            _faceArthur = 0;
+            _faceOther = 0;
         }
 
         static int Near(PossePlay.Speaker s)

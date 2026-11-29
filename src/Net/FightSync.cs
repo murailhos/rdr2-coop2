@@ -76,5 +76,15 @@ namespace RDR2Coop.Net
 
         // The other screen should show this ped fighting, not standing still.
         public static bool ShowFight(bool dead, byte aim, bool struck) => !dead && (aim != 0 || struck);
+
+        // A tackle often never sets the grapple flag. The ped going limp, or the
+        // lunging action itself, is the same hold on the owner's screen.
+        public static bool Tackle(bool open, bool isTarget, bool grappledByUs, bool ragdoll, bool lunging)
+        {
+            if (!open || !isTarget) return false;
+            return grappledByUs || ragdoll || lunging;
+        }
+
+        public static bool Again(long now, long lastMs) => lastMs == 0 || now - lastMs >= 700;
     }
 }

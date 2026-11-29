@@ -26,6 +26,7 @@ namespace RDR2Coop.Mod
             public bool KillPending;     // ... and the hit loop still has to tell them
             public bool KnockoutSent;
             public bool GrappleSent;
+            public long GrappleMs;
             public long StrikeMs;
             public bool Targetable;
             public bool TargetLogged;
@@ -165,6 +166,7 @@ namespace RDR2Coop.Mod
             int me = PLAYER.PLAYER_PED_ID();
             int melee = me != 0 ? PED.GET_MELEE_TARGET_FOR_PED(me) : 0;
             bool swinging = me != 0 && (PED.IS_PED_PERFORMING_MELEE_ACTION(me, 1, 0) || PED.IS_PED_IN_MELEE_COMBAT(me));
+            bool lunging = Lunging(me);
             foreach (var kv in _mirrors)
             {
                 if (!Peds.Exists(kv.Value.Ped)) continue;
@@ -189,11 +191,15 @@ namespace RDR2Coop.Mod
                     link.SendAction(owner, ActionKind.Knockout, kv.Key);
                     CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) knocked out by us: told {owner}'s game");
                 }
-                else if (brawl == Brawl.Kind.Grapple)
+                bool tackled = BrawlStrike.Tackle(true, melee == kv.Value.Ped, grappled,
+                    PED.IS_PED_RAGDOLL(kv.Value.Ped), lunging);
+                if ((brawl == Brawl.Kind.Grapple || tackled) && BrawlStrike.Again(now, kv.Value.GrappleMs))
                 {
+                    bool first = kv.Value.GrappleMs == 0 || now - kv.Value.GrappleMs > 2000;
                     kv.Value.GrappleSent = true;
+                    kv.Value.GrappleMs = now;
                     link.SendAction(owner, ActionKind.Grapple, kv.Key);
-                    CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) grappled by us: told {owner}'s game");
+                    if (first) CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) tackled by us: told {owner}'s game");
                 }
                 int damage = Peds.TakeTrapped(kv.Value.Ped, me, 0, out int bone);
                 bool fists = false;
@@ -221,6 +227,17 @@ namespace RDR2Coop.Mod
                     if (now - _hitLogMs > 1000) { _hitLogMs = now; CoopScript.Log($"hit sent to {owner}'s game: copy {kv.Key}, damage {damage}"); }
                 }
             }
+        }
+
+        // A punch is bit 1. The higher bits are the lunges and holds. A tackle
+        // uses one of those, and the grapple flag often stays false.
+        static bool Lunging(int me)
+        {
+            if (me == 0) return false;
+            int[] bits = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096 };
+            for (int i = 0; i < bits.Length; i++)
+                if (PED.IS_PED_PERFORMING_MELEE_ACTION(me, bits[i], 0)) return true;
+            return false;
         }
 
         // The owner's game says this copy's NPC lives, and it decides: up again where it fell. Removing it made it

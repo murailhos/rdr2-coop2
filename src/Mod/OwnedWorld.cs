@@ -479,8 +479,16 @@ namespace RDR2Coop.Mod
             bool hostile = IsHostile(ped, me, actor != null ? new[] { actor } : new Puppet[0]);
             if ((MissionProbe.StoryMission || MissionRoles.Known(ped)) && MissionAlly(ped, me, hostile, out _))
             {
-                CoopScript.Log($"mission: ignored a guest {a.Kind} on ally {ENTITY.GET_ENTITY_MODEL(ped):X8}");
-                return;
+                // A liked stranger is not Lenny. A tackle on him used to die here
+                // because his relationship is friendly. Only the mission's own
+                // people, and the posse, stay out of a grapple.
+                bool gang = MissionRoles.Side(ped) == MissionRole.Ally
+                    || PED.IS_PED_GROUP_MEMBER(ped, PLAYER.GET_PLAYER_GROUP(PLAYER.PLAYER_ID()), false);
+                if (a.Kind == ActionKind.Hogtie || gang)
+                {
+                    CoopScript.Log($"mission: ignored a guest {a.Kind} on ally {ENTITY.GET_ENTITY_MODEL(ped):X8}");
+                    return;
+                }
             }
             // In a story mission only enemies and people on the run: tying up an
             // ally fails it for everyone. Knockouts and grapples use the same ally rule above.
@@ -504,10 +512,10 @@ namespace RDR2Coop.Mod
                 return;
             }
             int grappler = actor != null && actor.Exists ? actor.Handle : 0;
+            PED.SET_PED_CAN_RAGDOLL(ped, true);
+            PED.SET_PED_TO_RAGDOLL(ped, 2200, 2200, 0, false, false, null);
             if (Peds.Exists(grappler))
                 TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(grappler, ped, MISC.GET_HASH_KEY("AR_GRAPPLE_FRONT_FROM_FRONT"), 0.2f, 0f, false, 0);
-            else
-                TASK.TASK_KNOCKED_OUT(ped, 0f, false);
             CoopScript.Log($"mission combat: grapple on {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
         }
 
