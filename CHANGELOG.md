@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A mission coach is the host's. The guest does not keep a second one beside it, and does not drive the one the host is driving. A free-roam wagon the guest drives stays theirs. None of this runs on a hold or the release tick.
+
 - A host fast travel brings the guest once, after the fade ends and the host has arrived. It waits if the guest is down, and it does not run on a hold or the release tick. A guest's own travel does not move the host.
 - The guest shows the host's mission complete card when that card has not already been shared. The same card is left as it is.
 

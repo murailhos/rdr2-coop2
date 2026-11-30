@@ -375,4 +375,15 @@ namespace RDR2Coop.Net
         /// <summary>A hit's damage worth applying: a gun's, or the kill marker. Anything else is a bad packet.</summary>
         public static bool Sane(short damage) => damage >= 1 && (damage <= MaxDamage || damage == Kill);
     }
+
+    // A mission coach belongs to the host's world. The guest does not drive it,
+    // and a second one of theirs is not the coach the party uses.
+    public static class CoachShare
+    {
+        public static bool HostDrives(bool story, int hostVehicle, int thisVehicle, bool draft) =>
+            story && draft && hostVehicle != 0 && hostVehicle == thisVehicle;
+
+        public static bool SecondCoach(bool story, bool draft, bool sameModelNear, bool playerInside) =>
+            story && draft && sameModelNear && !playerInside;
+    }
 }

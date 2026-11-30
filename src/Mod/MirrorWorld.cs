@@ -98,6 +98,10 @@ namespace RDR2Coop.Mod
         static uint _neutralGroup, _hostileGroup;   // the joaat of fixed names: the same for every instance; made on first use, owner or follower
         readonly Random _rng = new Random();
         byte _myId;
+        ushort _hostCoach;
+        long _coachAsideMs = -2000;
+        bool _coachAsideSaid;
+        readonly HashSet<uint> _coachHidden = new HashSet<uint>();
 
         public MirrorWorld(int smoothingMs) { _buffer = new WorldBuffer(smoothingMs); }
 
@@ -117,10 +121,11 @@ namespace RDR2Coop.Mod
         public IEnumerable<int> MadeHandles() =>
             _mirrors.Values.Select(m => m.Ped).Concat(_vehicles.Values.SelectMany(v => new[] { v.Veh, v.StandIn })).Concat(_trains.Values.Select(t => t.Train)).Where(h => h != 0);
 
-        public void Tick(ServerLink link, byte owner, IDictionary<byte, Puppet> puppets, long now)
+        public void Tick(ServerLink link, byte owner, IDictionary<byte, Puppet> puppets, long now, ushort hostCoach = 0)
         {
             _link = link;
             _ownerId = owner;
+            _hostCoach = hostCoach;
             if (!Bubbles && !AllowAmbient) SuppressAmbient();
             if (!Bubbles && !AllowAmbient && now - _lastClearMs > 1000)
             {
@@ -621,8 +626,31 @@ namespace RDR2Coop.Mod
             if (Cutscenes.Scripted.Contains(mv.Veh)) return;   // in the host's cutscene here
             Blips.Sync(ref mv.Blip, mv.Veh, (v.Flags & VehicleFlags.Blipped) != 0, "BLIP_STYLE_OBJECTIVE");
 
-            // We drive the copy ourselves: leave it to us (the owner's wagon won't follow yet).
-            if (VEHICLE.GET_PED_IN_VEHICLE_SEAT(mv.Veh, -1) == PLAYER.PLAYER_PED_ID()) return;
+            // A free-roam wagon we drive is ours until we step off. A mission coach the host
+            // drives is not: the copy keeps following, and we ride rather than take the reins.
+            int driverNow = VEHICLE.GET_PED_IN_VEHICLE_SEAT(mv.Veh, -1);
+            bool meDriving = driverNow == PLAYER.PLAYER_PED_ID();
+            bool draft = (v.Flags & VehicleFlags.Draft) != 0;
+            bool hostDrives = CoachShare.HostDrives(MissionProbe.StoryMission, _hostCoach, v.Id, draft);
+            if (meDriving && hostDrives)
+            {
+                if (CoachHeld()) return;
+                if (now - _coachAsideMs >= 2000)
+                {
+                    _coachAsideMs = now;
+                    if (!_coachAsideSaid)
+                    {
+                        _coachAsideSaid = true;
+                        CoopScript.Log("coach: the host drives; the guest rides");
+                    }
+                    RideAlong(mv.Veh);
+                }
+            }
+            else
+            {
+                if (!meDriving) _coachAsideSaid = false;
+                if (meDriving) return;
+            }
 
             var target = CoopScript.ToGame(v.Position);
             var current = Peds.Position(mv.Veh);
@@ -738,6 +766,41 @@ namespace RDR2Coop.Mod
             if (_gapCount > 0 || _snaps > 0)
                 CoopScript.Log($"vehicles ({VehicleMode}): {_vehicles.Count} copies, gap avg {_gapSum / Math.Max(1, _gapCount):0.0} m, max {_gapMax:0.0} m, snaps {_snaps}");
             _gapSum = 0; _gapCount = 0; _gapMax = 0; _snaps = 0;
+        }
+
+        static bool CoachHeld() =>
+            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+            || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+
+        // A passenger seat, or off the coach if every seat is taken. Not the reins.
+        static void RideAlong(int veh)
+        {
+            int me = PLAYER.PLAYER_PED_ID();
+            for (int seat = 0; seat < 4; seat++)
+            {
+                if (VEHICLE.GET_PED_IN_VEHICLE_SEAT(veh, seat) == 0)
+                {
+                    PED.SET_PED_INTO_VEHICLE(me, veh, seat);
+                    return;
+                }
+            }
+            TASK.TASK_LEAVE_VEHICLE(me, veh, 0, 0);
+        }
+
+        // Our mission script's coach, beside the host's copy of the same one.
+        bool SecondMissionCoach(int h)
+        {
+            if (!MissionProbe.StoryMission || !VEHICLE.IS_DRAFT_VEHICLE(h)) return false;
+            if (Peds.VehicleOf(PLAYER.PLAYER_PED_ID()) == h) return false;
+            uint model = ENTITY.GET_ENTITY_MODEL(h);
+            var at = Peds.Position(h);
+            bool near = false;
+            foreach (var mv in _vehicles.Values)
+            {
+                if (mv.Model != model || !Peds.Exists(mv.Veh)) continue;
+                if (Peds.Position(mv.Veh).DistanceTo(at) <= 40f) { near = true; break; }
+            }
+            return CoachShare.SecondCoach(true, true, near, false);
         }
 
         // Driving style for the copies' drivers (GTA-family "normal").
@@ -1139,7 +1202,13 @@ namespace RDR2Coop.Mod
             var keepVehicles = new HashSet<int>(_vehicles.Values.Select(v => v.Veh)) { Peds.VehicleOf(me.Handle) };
             foreach (int h in EntityScan.Vehicles(new[] { mePos }, ClearRadius))
             {
-                if (keepVehicles.Contains(h) || !Peds.Exists(h) || ENTITY.IS_ENTITY_A_MISSION_ENTITY(h)) continue;
+                if (keepVehicles.Contains(h) || !Peds.Exists(h)) continue;
+                if (ENTITY.IS_ENTITY_A_MISSION_ENTITY(h))
+                {
+                    if (!CoachHeld() && SecondMissionCoach(h) && Hide(h) && _coachHidden.Add(ENTITY.GET_ENTITY_MODEL(h)))
+                        CoopScript.Log("coach: the host's stays; a second one of ours is hidden");
+                    continue;
+                }
                 if (Peds.Position(h).DistanceTo(mePos) > ClearRadius) continue;
                 ENTITY.SET_ENTITY_AS_MISSION_ENTITY(h, true, true);
                 Peds.Delete(h);

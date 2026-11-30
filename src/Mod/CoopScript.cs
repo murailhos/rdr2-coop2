@@ -1253,7 +1253,12 @@ namespace RDR2Coop.Mod
             else
             {
                 Trace("tick: mirror");
-                _mirror.Tick(_link, owner, puppets, now);
+                ushort hostCoach = 0;
+                if (MissionProbe.StoryMission && _remotes.TryGetValue(owner, out var coachOwner) && coachOwner.HasLast
+                    && (coachOwner.Last.Flags & StateFlags.Driving) != 0 && coachOwner.Last.VehicleId != 0
+                    && (coachOwner.Last.VehicleOwner == 0 || coachOwner.Last.VehicleOwner == owner))
+                    hostCoach = coachOwner.Last.VehicleId;
+                _mirror.Tick(_link, owner, puppets, now, hostCoach);
                 _doors.Tick(_link, owner, null, now);
             }
             Trace("tick: explosions");
