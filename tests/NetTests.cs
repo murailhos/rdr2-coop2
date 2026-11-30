@@ -3506,6 +3506,8 @@ static class NetTests
         Check(PartyDown.KeepMission(true, true), "one player down, someone still up: her mission stays");
         Check(!PartyDown.KeepMission(true, false), "everyone down: the mission can fail");
         Check(!PartyDown.KeepMission(false, true), "nobody down: a real ending is not held for a revive");
+        Check(PartyDown.OnGround(StateFlags.Downed) && PartyDown.OnGround(StateFlags.Dead) && PartyDown.OnGround(StateFlags.Downed | StateFlags.Dead), "down or dead lies down");
+        Check(!PartyDown.OnGround(StateFlags.None) && !PartyDown.OnGround(StateFlags.InMission), "up and in the mission stays up");
     }
 
     static void LogsInstallIds()

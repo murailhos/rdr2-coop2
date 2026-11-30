@@ -222,11 +222,11 @@ namespace RDR2Coop.Mod
                 && !(Visuals.Horses && (Cutscenes.Playing || MissionProbe.InMissionScene)))
                 DeleteHorse();   // ten minutes unridden, but not while their scene is playing and the horse is meant to wait
             _aim.ShowShots(_ped, s);
-            if ((s.Flags & StateFlags.Downed) != 0)
+            if (PartyDown.OnGround(s.Flags))
             {
                 if (_wasMounted && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
                     Dismount();
-                // Down in their game: lie where they are.
+                // Down or dead in their game: lie where they are.
                 if (Position.DistanceTo(CoopScript.ToGame(s.Position)) > 3f)
                     ENTITY.SET_ENTITY_COORDS(_ped, CoopScript.ToGame(s.Position), false, false, false, false);
                 if (now - _lastRagdollMs > 1500)

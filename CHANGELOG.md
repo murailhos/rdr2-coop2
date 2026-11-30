@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A partner who is dead lies where they are, the same as one who is down.
+
 - A rider does not start a new aim during a hold. The horse keeps the steer it already has.
 
 - A speech frame that already played is not played again.
