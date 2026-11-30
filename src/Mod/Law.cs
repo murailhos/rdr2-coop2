@@ -233,6 +233,7 @@ namespace RDR2Coop.Mod
                     if (lawman)
                     {
                         if (PED.IS_PED_IN_COMBAT(h, who.Handle)) continue;
+                        if (me != 0 && PED.IS_PED_IN_COMBAT(h, me)) continue;
                         TASK.TASK_COMBAT_PED(h, who.Handle, 0, 16);
                         cops++;
                     }

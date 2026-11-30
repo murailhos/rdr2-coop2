@@ -5,7 +5,7 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
-- Lawmen and witnesses follow the wanted score already on the player state, so both screens show the same pursuit. A clear, an older packet, and a story mission do not start one.
+- Lawmen and witnesses follow the wanted score already on the player state, so both screens show the same pursuit. Lawmen already after the local player stay on them. A clear, an older packet, and a story mission do not start one.
 - A horse's saddle stays the look already on the horse packet. Its outfit is applied only when that same horse's world row already carries one.
 
 - A corpse stays down through one later alive packet. It gets up when the owner has said alive twice. The release tick does not stand it up.
