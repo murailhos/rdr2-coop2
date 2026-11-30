@@ -56,6 +56,7 @@ namespace RDR2Coop.Mod
             public long LastSnapLogMs, LastSnapMs;
             public long FarSinceMs = -1;   // first moment of the current spell more than VehicleBlockedGap off
             public int Blip;
+            public bool Wrecked;
         }
 
         // How copy vehicles follow the owner's: "drive" (an AI driver chases
@@ -641,6 +642,17 @@ namespace RDR2Coop.Mod
                 _vehicles[v.Id] = mv;
             }
             if (Cutscenes.Scripted.Contains(mv.Veh)) return;   // in the host's cutscene here
+            if ((v.Flags & VehicleFlags.Destroyed) == 0) mv.Wrecked = false;
+            else if (CoachShare.Wreck(true, mv.Wrecked))
+            {
+                if (CoachHeld()) return;
+                mv.Wrecked = true;
+                ENTITY.SET_ENTITY_INVINCIBLE(mv.Veh, false);
+                VEHICLE.SET_VEHICLE_BODY_HEALTH(mv.Veh, 0f);
+                CoopScript.Log($"wagon {v.Id}: wrecked on the owner; this copy is too");
+                return;
+            }
+            else if (mv.Wrecked) return;
             Blips.Sync(ref mv.Blip, mv.Veh, (v.Flags & VehicleFlags.Blipped) != 0, "BLIP_STYLE_OBJECTIVE");
 
             // A free-roam wagon we drive is ours until we step off. A mission coach the host

@@ -385,6 +385,9 @@ namespace RDR2Coop.Net
 
         public static bool SecondCoach(bool story, bool draft, bool sameModelNear, bool playerInside) =>
             story && draft && sameModelNear && !playerInside;
+
+        // The owner's wagon is already wrecked. The copy is wrecked once, not every tick.
+        public static bool Wreck(bool destroyed, bool already) => destroyed && !already;
     }
 
     // A player horse that is already dead, with no body left here, is not spawned again.

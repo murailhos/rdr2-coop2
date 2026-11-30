@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A wagon the owner has already wrecked is wrecked once on the other screen. It is not blown up again, and a hold does not do it.
+
 - A player horse that dies on the host stays dead on the guest. When the body is already gone, that horse is not spawned again. A hold does not start the check.
 
 - A mission coach is the host's. The guest does not keep a second one beside it, and does not drive the one the host is driving. A free-roam wagon the guest drives stays theirs. None of this runs on a hold or the release tick.
