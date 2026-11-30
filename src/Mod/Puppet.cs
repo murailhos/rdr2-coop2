@@ -259,6 +259,7 @@ namespace RDR2Coop.Mod
             else if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
                 && PED.IS_PED_ON_MOUNT(_ped))
                 Dismount();   // the scene left them in the saddle; the state says they got off
+            if ((s.Pose & PoseFlags.Reloading) != 0 && ShowReload(s, now)) return;
             if ((s.Pose & PoseFlags.Hogtying) != 0 && ShowHogtie(s, now)) return;
             if ((s.Pose & PoseFlags.Lassoing) != 0 && ShowLasso(s, now)) return;
             if ((s.Pose & PoseFlags.Tackling) != 0 && ShowTackle(s, now)) return;
@@ -371,6 +372,23 @@ namespace RDR2Coop.Mod
             return true;
         }
 
+        bool _reloading;
+        long _reloadMs;
+
+        // Their reload, on this screen. Not during a hold: that tick does not take a new native.
+        bool ShowReload(PlayerState s, long now)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return _reloading && now - _reloadMs < 900;
+            if (_reloading && now - _reloadMs < 900) return true;
+            if (s.Weapon == 0 || Peds.CurrentWeapon(_ped) != s.Weapon) return false;
+            TASK.TASK_RELOAD_WEAPON(_ped, true);
+            _reloading = true;
+            _reloadMs = now;
+            return true;
+        }
+
         void FollowMounted(PlayerState s, long now)
         {
             bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
@@ -441,7 +459,8 @@ namespace RDR2Coop.Mod
             if (carrying && CarrySteer == "none") return;
             if (carrying && CarrySteer == "rider") { _lastTaskMs = Peds.SteerRider(_ped, s.MountPosition, s.Velocity, s.MountHeading, _lastTaskMs, ref _horseStanding, now); return; }
             _lastTaskMs = Peds.Steer(_horse, s.MountPosition, s.Velocity, s.MountHeading, true, _lastTaskMs, ref _horseStanding, now);
-            if ((s.Pose & PoseFlags.Hogtying) != 0) ShowHogtie(s, now);
+            if ((s.Pose & PoseFlags.Reloading) != 0) ShowReload(s, now);
+            else if ((s.Pose & PoseFlags.Hogtying) != 0) ShowHogtie(s, now);
             else if ((s.Pose & PoseFlags.Lassoing) != 0) ShowLasso(s, now);
             else if (!carrying) _aim.Mounted(_ped, s, now);
         }

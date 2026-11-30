@@ -47,6 +47,7 @@ namespace RDR2Coop.Net
         Tackling = 1024,   // a lunge or a hold; older builds ignore the bit
         Lassoing = 2048,   // the lasso has a hold on someone; older builds ignore the bit
         Hogtying = 4096,   // tying that person; older builds ignore the bit
+        Reloading = 8192,  // a gun being reloaded; older builds ignore the bit
     }
 
     [Flags]

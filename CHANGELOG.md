@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A reload of the gun in the hand is a pose bit. The other screen shows that player reloading it. Empty hands and a lasso do not play a reload.
+
 - A hogtie that is going on is a pose bit. The other screen shows that player tying the person the lasso already holds. A loose rope does not play the knot.
 
 - A lasso that already has someone is a pose bit. The other screen shows that player throwing it, on foot or from the saddle. An empty throw and any other weapon stay as they were.

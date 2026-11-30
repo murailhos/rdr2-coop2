@@ -109,4 +109,11 @@ namespace RDR2Coop.Net
         public static bool Send(uint weapon, bool beingTied) =>
             beingTied && (weapon == LassoThrow.Lasso || weapon == LassoThrow.Reinforced);
     }
+
+    public static class ReloadCue
+    {
+        // The pose bit. A gun that is actually reloading. A lasso and empty hands are not a reload.
+        public static bool Send(bool reloading, uint weapon) =>
+            reloading && weapon != 0 && weapon != LassoThrow.Lasso && weapon != LassoThrow.Reinforced;
+    }
 }

@@ -1520,7 +1520,7 @@ namespace RDR2Coop.Mod
                 s.Weapon = _sentState.Weapon;
                 s.Shots = _sentState.Shots;
                 s.AimAt = _sentState.AimAt;
-                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying));
+                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading));
             }
             else
             {
@@ -1558,6 +1558,12 @@ namespace RDR2Coop.Mod
                             s.AimAt = ToNet(Peds.Position(caught));
                         }
                     }
+                }
+                catch (Exception) { }
+                try
+                {
+                    if (ReloadCue.Send(PED.IS_PED_RELOADING(me.Handle), s.Weapon))
+                        s.Pose |= PoseFlags.Reloading;
                 }
                 catch (Exception) { }
             }
