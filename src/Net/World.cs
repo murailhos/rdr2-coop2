@@ -386,4 +386,11 @@ namespace RDR2Coop.Net
         public static bool SecondCoach(bool story, bool draft, bool sameModelNear, bool playerInside) =>
             story && draft && sameModelNear && !playerInside;
     }
+
+    // A player horse that is already dead, with no body left here, is not spawned again.
+    public static class HorseStay
+    {
+        public static bool LeaveDead(bool playerHorse, bool dead, bool haveBody) =>
+            playerHorse && dead && !haveBody;
+    }
 }

@@ -102,6 +102,7 @@ namespace RDR2Coop.Mod
         long _coachAsideMs = -2000;
         bool _coachAsideSaid;
         readonly HashSet<uint> _coachHidden = new HashSet<uint>();
+        readonly HashSet<ushort> _deadHorses = new HashSet<ushort>();
 
         public MirrorWorld(int smoothingMs) { _buffer = new WorldBuffer(smoothingMs); }
 
@@ -286,6 +287,22 @@ namespace RDR2Coop.Mod
             {
                 if (_mirrors.ContainsKey(e.Id)) Remove(e.Id);
                 return;
+            }
+            if ((e.Flags & EntityFlags.PlayerHorse) != 0 && e.Dead)
+            {
+                bool held = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                    || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+                bool listed = _mirrors.ContainsKey(e.Id);
+                if (held)
+                {
+                    if (!listed) return;
+                }
+                else if (HorseStay.LeaveDead(true, true, listed && Peds.Exists(_mirrors[e.Id].Ped)))
+                {
+                    if (listed) Remove(e.Id);
+                    if (_deadHorses.Add(e.Id)) CoopScript.Log("horse: dead on the host; not spawned again here");
+                    return;
+                }
             }
             if (_taken.Contains(e.Id)) return;
             if (!_mirrors.TryGetValue(e.Id, out var m) || m.Model != e.Model || !Peds.Exists(m.Ped))

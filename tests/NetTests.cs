@@ -2627,6 +2627,7 @@ static class NetTests
         Check(EntityState.PlayerOutfit(5, new Vec3(100, 0, 0), horses) == 0 && EntityState.PlayerOutfit(4, new Vec3(0, 0, 0), horses) == 0, "no outfit when the horse packet has none for this breed here");
         Check(CoachShare.HostDrives(true, 4, 4, true) && !CoachShare.HostDrives(true, 4, 9, true) && !CoachShare.HostDrives(false, 4, 4, true) && !CoachShare.HostDrives(true, 0, 0, true), "the host's mission coach is that draft vehicle");
         Check(CoachShare.SecondCoach(true, true, true, false) && !CoachShare.SecondCoach(true, true, true, true) && !CoachShare.SecondCoach(false, true, true, false), "a second coach is hidden; the one we sit in stays");
+        Check(HorseStay.LeaveDead(true, true, false) && !HorseStay.LeaveDead(true, true, true) && !HorseStay.LeaveDead(true, false, false) && !HorseStay.LeaveDead(false, true, false), "a dead player horse with no body is not spawned again");
         Check(Protocol.Read(packets[0], packets[0].Length - 5) == null, "truncated world ignored");
     }
 
