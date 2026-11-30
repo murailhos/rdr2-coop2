@@ -74,6 +74,16 @@ namespace RDR2Coop.Net
             n -= drop;
             pos -= drop;
         }
+
+        // A missing frame is silence. Silence does not move a mouth.
+        public static bool Silent(byte[] pcm)
+        {
+            if (pcm == null || pcm.Length == 0) return true;
+            for (int i = 0; i < pcm.Length; i++) if (pcm[i] != 0) return false;
+            return true;
+        }
+
+        public static bool MoveMouth(bool haveFrame, bool silent) => haveFrame && !silent;
     }
 
     // Plays frames in order. One or two missing frames become silence of that

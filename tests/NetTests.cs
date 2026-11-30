@@ -245,6 +245,9 @@ static class NetTests
                                     "play x", "PLAY 1", "stop 1", "play 1.0", "play script_common@wave@male@unapproved" })
             Check(EmoteList.Parse(bad) == -1, "refused: " + (bad ?? "null"));
         Check(EmoteList.NameOf("play 0") == "Wave" && EmoteList.NameOf("dance").StartsWith("(not an emote"), "names for the console");
+        Check(EmoteList.Gesture("Wave") == 0 && EmoteList.Line(EmoteList.Gesture("Wave")) == "play 0", "a wave is the emote packet");
+        Check(EmoteList.Gesture("Greet") == EmoteList.Index("Tip your hat") && EmoteList.Parse(EmoteList.Line(EmoteList.Gesture("Greet"))) == EmoteList.Gesture("Greet"), "a greet is the emote packet");
+        Check(EmoteList.Gesture("Antagonize") == EmoteList.Index("No (wave it off)") && EmoteList.Gesture("Whistle") < 0, "an antagonize is the emote packet; a whistle is not one");
     }
 
     static void MissionReloadRules()
@@ -299,6 +302,8 @@ static class NetTests
         Check(!reel.Offer(d, 1100) && reel.Visible(1000), "the same line is not shown twice");
         string next = PossePlay.DlgBegin("saloon1", 1, 2, 0, 2, "Arthur", "I am.");
         Check(PossePlay.TryDlg(next, out d) && reel.Offer(d, 2000) && reel.Seq == 2 && reel.Text == "I am.", "the next line replaces it");
+        string replay = PossePlay.DlgBegin("saloon1", 1, 3, 0, 2, "Arthur", "I am.");
+        Check(PossePlay.TryDlg(replay, out d) && !reel.Offer(d, 2500) && reel.Seq == 2 && reel.Text == "I am.", "a late frame does not replay a line already shown");
         string older = PossePlay.DlgBegin("saloon1", 1, 1, 0, 9, "Lenny", "Late reply.");
         Check(PossePlay.TryDlg(older, out d) && !reel.Offer(d, 2100) && reel.Text == "I am.", "an older line is dropped");
         string moved = PossePlay.DlgGen("saloon1", 2);
@@ -312,6 +317,9 @@ static class NetTests
         var late = new PossePlay.Reel();
         string aged = PossePlay.DlgBegin("saloon1", 1, 1, 7000, 8, "Arthur", "Almost done.");
         Check(PossePlay.TryDlg(aged, out d) && late.Offer(d, 10000) && late.Visible(10000) && !late.Visible(11001), "a late packet does not run the full time again");
+        var finished = new PossePlay.Reel();
+        string over = PossePlay.DlgBegin("saloon1", 1, 1, PossePlay.Reel.MaxMs, 11, "Arthur", "Already finished.");
+        Check(PossePlay.TryDlg(over, out d) && !finished.Offer(d, 20000) && !finished.Visible(20000), "a frame that arrives after the line is not shown");
         var look = PossePlay.Present("Lenny", "~COLOR_RED~You sure about this, Arthur? It is a long ride and the words keep going past one line of the subtitle.");
         Check(look != null && look.Length == 2 && look[0].Marked.IndexOf("COLOR_SUBTITLE_SPEAKER") >= 0
               && look[0].Marked.IndexOf("COLOR_RED") < 0 && look[0].Plain.StartsWith("Lenny "), "the speaker uses the subtitle colour and the line wraps");
@@ -390,6 +398,7 @@ static class NetTests
         play.Push(6, new byte[] { 9, 10 });
         var hole = play.Take(true);
         Check(hole != null && hole.Length == SpeechPace.Frame * 2 && hole[0] == 0 && play.Filled == 1, "one missing frame is silence");
+        Check(!SpeechPace.MoveMouth(false, true) && !SpeechPace.MoveMouth(true, true) && SpeechPace.MoveMouth(true, false), "a missing or silent frame does not move the mouth");
         var after = play.Take(false);
         Check(after != null && after[0] == 9 && play.Gaps == 0 && play.LastSkip == 0, "the next word follows the silence");
         play.Push(7 + 501, new byte[] { 11, 12 });

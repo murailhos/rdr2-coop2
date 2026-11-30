@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A missing speech frame does not move the mouth. A late copy of a line that was already shown does not play it again. A wave, a greet, and an antagonize go out on the emote packet. A whistle does not.
+
 - One player down, with someone still up, does not fail her mission. A guest who drops and comes back stays on the world already shared. That rejoin does not take her world again and does not write a save.
 
 - A reload of the gun in the hand is a pose bit. The other screen shows that player reloading it. Empty hands and a lasso do not play a reload.

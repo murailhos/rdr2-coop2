@@ -578,6 +578,7 @@ namespace RDR2Coop.Net
             public bool Showing { get; private set; }
             readonly string[] _choice = new string[MaxChoices];
             int _shownAt;
+            uint _shownLine;
 
             public string Choice(int index) => index >= 0 && index < MaxChoices ? _choice[index] : null;
 
@@ -605,6 +606,7 @@ namespace RDR2Coop.Net
                     Generation = line.Generation;
                     Mission = line.Mission;
                     Seq = 0;
+                    _shownLine = 0;
                     Showing = false;
                     ClearChoices();
                     return true;
@@ -614,6 +616,7 @@ namespace RDR2Coop.Net
                 {
                     Generation = 0;
                     Seq = 0;
+                    _shownLine = 0;
                     Showing = false;
                 }
                 if (line.Generation < Generation) return false;
@@ -621,6 +624,7 @@ namespace RDR2Coop.Net
                 {
                     Generation = line.Generation;
                     Seq = 0;
+                    _shownLine = 0;
                     Showing = false;
                 }
                 Mission = line.Mission;
@@ -632,9 +636,12 @@ namespace RDR2Coop.Net
                     return true;
                 }
                 if (line.Seq <= Seq || string.IsNullOrEmpty(line.Text)) return false;
+                if (line.AgeMs >= MaxMs) return false;
+                if (line.LineId != 0 && line.LineId == _shownLine) return false;
                 Seq = line.Seq;
                 Speaker = line.Speaker ?? "";
                 Text = line.Text;
+                _shownLine = line.LineId;
                 Showing = true;
                 ClearChoices();
                 int age = line.AgeMs < 0 ? 0 : line.AgeMs > MaxMs ? MaxMs : line.AgeMs;
@@ -657,6 +664,7 @@ namespace RDR2Coop.Net
                 Mission = null;
                 Speaker = null;
                 Text = null;
+                _shownLine = 0;
                 ClearChoices();
             }
 

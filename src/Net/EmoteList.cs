@@ -61,5 +61,14 @@ namespace RDR2Coop.Net
 
         /// <summary>What a notice asks for, in words (FakePlayer's console).</summary>
         public static string NameOf(string text) { int i = Parse(text); return i < 0 ? "(not an emote: " + text + ")" : All[i].Label; }
+
+        // Wave, greet, and antagonize, on the emote packet that already exists. -1 when this list has no gesture for it.
+        public static int Gesture(string which)
+        {
+            if (which == "Wave") return Index("Wave");
+            if (which == "Greet") return Index("Tip your hat");
+            if (which == "Antagonize") return Index("No (wave it off)");
+            return -1;
+        }
     }
 }

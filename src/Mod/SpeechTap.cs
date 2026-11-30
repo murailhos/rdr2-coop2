@@ -343,6 +343,7 @@ namespace RDR2Coop.Mod
                     byte[] pcm = NextFrame(false);
                     if (pcm == null)
                     {
+                        NoteAudio(true);   // the frame that did not arrive does not move a mouth
                         _wake.WaitOne(20);
                         pcm = NextFrame(true);
                     }
@@ -354,15 +355,11 @@ namespace RDR2Coop.Mod
                         {
                             saidGap = _order.Gaps;
                             saidFilled = filled;
-                            NoteAudio(false);
                             Note("speech tap: skipped " + skip + " frames, the line continues");
                         }
-                        else if (filled != saidFilled)
-                        {
-                            saidFilled = filled;
-                            NoteAudio(true);
-                        }
-                        else NoteAudio(false);
+                        else if (filled != saidFilled) saidFilled = filled;
+                        if (SpeechPace.MoveMouth(pcm != null, SpeechPace.Silent(pcm))) NoteAudio(false);
+                        else NoteAudio(true);
                         int slot = TakeSlot(wave, slots, hdrSize);
                         if (slot < 0) break;
                         int n = pcm.Length;

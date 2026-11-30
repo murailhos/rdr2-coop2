@@ -1169,6 +1169,11 @@ namespace RDR2Coop.Mod
             string line = PossePlay.SayLine(which);
             if (line == null) return;
             link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+            if (which == 0 || which == 1)
+            {
+                int gesture = EmoteList.Gesture(which == 0 ? "Greet" : "Antagonize");
+                if (gesture >= 0) link.SendNotice(Protocol.Broadcast, NoticeKind.Emote, EmoteList.Line(gesture));
+            }
             CoopScript.Log(which == 2 ? "whistle sent" : "voice sent: " + PossePlay.Talk[which]);
         }
 
