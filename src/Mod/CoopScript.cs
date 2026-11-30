@@ -82,7 +82,9 @@ namespace RDR2Coop.Mod
         readonly BubbleCrowd _crowd = new BubbleCrowd();
         byte _owner;                 // whose game runs our area (our own id when ours)
         byte _rosterHost;
-        bool _menuLater, _menuWaitSaid, _notSendingSaid, _shopOpen, _wasDrinking, _wasEating, _wasSmoke, _wasGuitar;
+        bool _menuLater, _menuWaitSaid, _notSendingSaid, _shopOpen, _atDoor, _wasDrinking, _wasEating, _wasSmoke, _wasGuitar;
+        Vector3 _doorPos;
+        float _doorHeading;
         uint _drink, _eat, _smoke, _guitar;
         string _status = "";
         int _callAt;
@@ -923,6 +925,19 @@ namespace RDR2Coop.Mod
             }
 
             AimSender.CountShots(me.Handle);
+            if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet
+                && !MissionProbe.InMissionScene && !MissionProbe.ReleaseTick)
+            {
+                bool door = DoorShop();
+                if (door && !_atDoor)
+                {
+                    _doorPos = me.Position;
+                    _doorHeading = me.Heading;
+                    _atDoor = true;
+                    Log("shop: waiting at the door");
+                }
+                else if (!door) _atDoor = false;
+            }
             if (now - _lastSendMs >= _sendEveryMs)
             {
                 _lastSendMs = now;
@@ -969,6 +984,16 @@ namespace RDR2Coop.Mod
                     }
                 }
                 Activities.Outgoing(ref s);
+                if (_atDoor)
+                {
+                    s.Position = ToNet(_doorPos);
+                    s.Heading = _doorHeading;
+                    s.Velocity = default(Vec3);
+                    s.Flags &= ~(StateFlags.ScreenFaded | StateFlags.InCutscene | StateFlags.Mounted | StateFlags.Driving);
+                    s.MountModel = 0;
+                    s.VehicleId = 0;
+                    s.Seat = 0;
+                }
                 _sentState = s;
                 _haveState = true;
                 _link.SendState(s);
@@ -1901,6 +1926,24 @@ namespace RDR2Coop.Mod
                 }.Select(MISC.GET_HASH_KEY).ToArray();
             }
             foreach (uint h in _shopScripts)
+                if (SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(h) > 0) return true;
+            return false;
+        }
+
+        static uint[] _doorShops;
+
+        // Barber, tailor, gunsmith, or the stable. The other screen keeps its camera
+        // and sees a stand-in where we walked in. Not asked during a hold.
+        static bool DoorShop()
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick) return false;
+            if (_doorShops == null)
+            {
+                _doorShops = new[] { "shop_barber", "shop_tailor", "shop_gunsmith", "shop_horse_shop" }
+                    .Select(MISC.GET_HASH_KEY).ToArray();
+            }
+            foreach (uint h in _doorShops)
                 if (SCRIPTS.GET_NUMBER_OF_THREADS_RUNNING_THE_SCRIPT_WITH_THIS_HASH(h) > 0) return true;
             return false;
         }

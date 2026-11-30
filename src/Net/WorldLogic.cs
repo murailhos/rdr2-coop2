@@ -129,7 +129,7 @@ namespace RDR2Coop.Net
         }
 
         // The entities to show now. One snapshot that omits an id still shows
-        // the copy from the snapshot before it. Missing from both, it is gone.
+        // the copy from the few snapshots before it. Missing from all of those, it is gone.
         public List<EntityState> Sample(long nowMs)
         {
             var result = new List<EntityState>();
@@ -151,7 +151,7 @@ namespace RDR2Coop.Net
                     result.Add(s);
                     shown.Add(s.Id);
                 }
-                if (i > 0) KeepOneGap(_buffer[i - 1], shown, result);
+                if (i > 0) KeepRecent(_buffer, i, shown, result, MissedPackets);
                 if (a.Entities.Count >= WorldSnapshot.MaxEntities) KeepAnimals(_buffer, i, shown, result);
                 return result;
             }
@@ -174,7 +174,7 @@ namespace RDR2Coop.Net
                 result.Add(s);
                 shown.Add(s.Id);
             }
-            KeepOneGap(a, shown, result);
+            KeepRecent(_buffer, i + 1, shown, result, MissedPackets);
             if (b.Entities.Count >= WorldSnapshot.MaxEntities) KeepAnimals(_buffer, i + 1, shown, result);
             return result;
         }
@@ -187,10 +187,14 @@ namespace RDR2Coop.Net
             return _buffer[_buffer.Count - 1].Entities.TryGetValue(id, out state);
         }
 
-        static void KeepOneGap(Entry older, HashSet<ushort> shown, List<EntityState> result)
+        // A missed packet, and the next few, still show the ped. Absent from this many in a row, it left.
+        const int MissedPackets = 4;
+
+        static void KeepRecent(List<Entry> buffer, int newest, HashSet<ushort> shown, List<EntityState> result, int back)
         {
-            foreach (var e in older.Entities.Values)
-                if (!shown.Contains(e.Id)) result.Add(e);
+            for (int j = newest - 1; j >= 0 && j >= newest - back; j--)
+                foreach (var e in buffer[j].Entities.Values)
+                    if (shown.Add(e.Id)) result.Add(e);
         }
 
         // A full snapshot omitted an animal the guest has not drawn. It stays until a later snapshot has room and leaves it out.

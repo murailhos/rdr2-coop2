@@ -2991,11 +2991,16 @@ static class NetTests
         var s = b.Sample(1060);
         Check(s.Exists(e => e.Id == 2), "one missing packet keeps the ped");
         b.Push(Snap(3, Ent(1, 1)), 1100);
-        var gone = b.Sample(1110);
-        Check(gone.Count == 1 && gone[0].Id == 1, "the next packet also lacks it: gone");
+        var still = b.Sample(1110);
+        Check(still.Exists(e => e.Id == 2), "the next packet also lacks it: it stays");
+        b.Push(Snap(4, Ent(1, 1)), 1150);
+        b.Push(Snap(5, Ent(1, 1)), 1200);
+        b.Push(Snap(6, Ent(1, 1)), 1250);
+        var gone = b.Sample(1260);
+        Check(gone.Count == 1 && gone[0].Id == 1, "gone after it has been missing from several packets");
         var dead = Ent(1, 1, EntityFlags.Dead);
-        b.Push(Snap(4, dead), 1200);
-        var d = b.Sample(1500);
+        b.Push(Snap(7, dead), 1300);
+        var d = b.Sample(1600);
         Near(d[0].Position.X, 1, "dead bodies are not extrapolated");
     }
 
