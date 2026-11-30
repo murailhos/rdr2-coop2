@@ -55,6 +55,26 @@ namespace RDR2Coop.Net
 
         public bool Dead => (Flags & EntityFlags.Dead) != 0;
 
+        // The outfit already on this player's horse in the world snapshot. A wild
+        // horse, a dead one, a different breed, or one too far away is not it.
+        public const float OutfitMetres = 15f;
+
+        public static uint PlayerOutfit(uint model, Vec3 at, IList<EntityState> rows)
+        {
+            if (model == 0 || rows == null) return 0;
+            uint found = 0;
+            float best = OutfitMetres;
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var e = rows[i];
+                if (e.Dead || e.Model != model || e.Outfit == 0) continue;
+                if ((e.Flags & EntityFlags.PlayerHorse) == 0) continue;
+                float d = Vec3.Distance(e.Position, at);
+                if (d < best) { best = d; found = e.Outfit; }
+            }
+            return found;
+        }
+
         // 39 bytes on the wire: positions relative to the packet's origin.
         public const int WireSize = 2 + 1 + 4 + 6 + 2 + 3 + 1 + 2 + 4 + 1 + 1 + 2 + 1 + 4 + 1 + 4;
 

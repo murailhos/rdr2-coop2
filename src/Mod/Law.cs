@@ -8,6 +8,7 @@
 // player's crimes), so the wanted level and bounty are theirs, in that region; the
 // lawmen here who saw it go after their stand-in, so their copies shoot at them.
 // Story missions run their own law: nothing happens in them.
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using RDR2;
@@ -34,7 +35,8 @@ namespace RDR2Coop.Mod
         readonly Dictionary<int, Victim> _victims = new Dictionary<int, Victim>();
         readonly LawGate _gate = new LawGate();
         IDictionary<byte, Puppet> _followers = new Dictionary<byte, Puppet>();
-        long _lastGuestHitMs = -60000, _lastOwnMs = -60000, _lastCheckMs, _lastRefusedMs = -60000, _lastHeldLogMs = -60000;
+        long _lastGuestHitMs = -60000, _lastOwnMs = -60000, _lastCheckMs, _lastRefusedMs = -60000, _lastHeldLogMs = -60000, _pursuitMs, _pursuitLogMs = -60000;
+        readonly Dictionary<byte, List<int>> _after = new Dictionary<byte, List<int>>();
         bool _holding;
         int _heldSeen;
 
@@ -173,9 +175,88 @@ namespace RDR2Coop.Mod
             Say($"Co-op: you were seen {LawRules.Name(crime)} in {who}'s world: the bounty is yours");
         }
 
+        // Their wanted byte is already on the state packet. Lawmen here go after
+        // their stand-in, and witnesses move off. A clear lets those peds go.
+        // Not on a hold or the release tick: that tick takes no new native.
+        public void ShowPursuit(IDictionary<byte, Puppet> puppets, Func<byte, PlayerState?> stateOf, long now)
+        {
+            if (!Sync.Law || puppets == null || stateOf == null) return;
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            if (now - _pursuitMs < 2000) return;
+            _pursuitMs = now;
+            int me = PLAYER.PLAYER_PED_ID();
+            var skip = new HashSet<int> { me };
+            foreach (var p in puppets.Values)
+            {
+                if (p == null) continue;
+                skip.Add(p.Handle);
+                skip.Add(p.HorseHandle);
+            }
+            int cops = 0, witnesses = 0;
+            foreach (var kv in puppets)
+            {
+                var who = kv.Value;
+                if (who == null || !who.Exists) { _after.Remove(kv.Key); continue; }
+                PlayerState? st = stateOf(kv.Key);
+                bool story = MissionProbe.StoryMission || (st.HasValue && (st.Value.Flags & StateFlags.InMission) != 0);
+                bool chase = st.HasValue && WantedShare.Chase(st.Value.WantedKnown, st.Value.Wanted, story);
+                if (!chase)
+                {
+                    if (_after.TryGetValue(kv.Key, out var sent))
+                    {
+                        foreach (int h in sent)
+                            if (Peds.Exists(h) && (PED.IS_PED_IN_COMBAT(h, who.Handle) || PED.IS_PED_FLEEING(h)))
+                                TASK.CLEAR_PED_TASKS(h, false, false);
+                        _after.Remove(kv.Key);
+                    }
+                    continue;
+                }
+                var tasked = _after.TryGetValue(kv.Key, out var had) ? had : (_after[kv.Key] = new List<int>());
+                tasked.RemoveAll(h => !Peds.Exists(h));
+                var at = who.Position;
+                int looks = 0;
+                foreach (int h in EntityScan.Peds(new[] { at }, WantedShare.PursuitMetres))
+                {
+                    if (skip.Contains(h) || !Peds.Exists(h)) continue;
+                    if (Peds.Position(h).DistanceTo(at) > WantedShare.PursuitMetres) continue;
+                    if (ENTITY.IS_ENTITY_DEAD(h) || !PED.IS_PED_HUMAN(h) || PED.IS_PED_A_PLAYER(h)) continue;
+                    bool lawman = IsLawman(h);
+                    if (!lawman)
+                    {
+                        int rel = PED.GET_RELATIONSHIP_BETWEEN_PEDS(h, me);
+                        if (rel <= 1 || rel == 5) continue;
+                    }
+                    if (++looks > 24) break;
+                    if (!ENTITY.HAS_ENTITY_CLEAR_LOS_TO_ENTITY(h, who.Handle, 17)) continue;
+                    if (lawman)
+                    {
+                        if (PED.IS_PED_IN_COMBAT(h, who.Handle)) continue;
+                        TASK.TASK_COMBAT_PED(h, who.Handle, 0, 16);
+                        cops++;
+                    }
+                    else
+                    {
+                        if (PED.IS_PED_FLEEING(h)) continue;
+                        TASK.TASK_SMART_FLEE_PED(h, who.Handle, WantedShare.PursuitMetres, 4000, 0, 1f, 0);
+                        witnesses++;
+                    }
+                    if (!tasked.Contains(h)) tasked.Add(h);
+                    if (tasked.Count > 16) break;
+                }
+            }
+            if ((cops > 0 || witnesses > 0) && now - _pursuitLogMs > 10000)
+            {
+                _pursuitLogMs = now;
+                CoopScript.Log($"wanted: {cops} lawmen and {witnesses} witnesses on the score already sent");
+            }
+        }
+
         public void Clear()
         {
             _victims.Clear();
+            _after.Clear();
             _followers = new Dictionary<byte, Puppet>();
         }
 

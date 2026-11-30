@@ -5,6 +5,8 @@ namespace RDR2Coop.Net
 {
     public static class WantedShare
     {
+        public const float PursuitMetres = 40f;
+
         public static byte Pack(int score)
         {
             if (score <= 0) return 0;
@@ -21,5 +23,10 @@ namespace RDR2Coop.Net
             if (mirrored < 0 || mine > mirrored) return mine > owners ? mine : owners;
             return owners;
         }
+
+        // Lawmen and witnesses on the other screen follow this byte. A clear, an
+        // older packet that never sent it, and a story mission do not start a chase.
+        public static bool Chase(bool known, int score, bool story) =>
+            known && !story && score > 0;
     }
 }

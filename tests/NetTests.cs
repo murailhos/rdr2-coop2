@@ -2176,6 +2176,7 @@ static class NetTests
         Check(WantedShare.Next(80, 40, true, -1) == 80, "a higher score this game booked stays");
         Check(WantedShare.Next(40, 0, true, 40) == 0, "a clear follows the score we copied");
         Check(WantedShare.Next(80, 40, true, 40) == 80, "our own crime on top of theirs stays");
+        Check(WantedShare.Chase(true, 3, false) && !WantedShare.Chase(true, 0, false) && !WantedShare.Chase(false, 3, false) && !WantedShare.Chase(true, 3, true), "lawmen chase a known score, not a clear, an old packet, or a story mission");
     }
 
     static void Near(float a, float b, string what, float tol = 0.01f) =>
@@ -2616,6 +2617,14 @@ static class NetTests
               && e.Action == EntityAction.Scenario && e.Scenario == 0xC0FFEE11, "fields");
         var d = w.Entities[3];
         Check(d.Dead && d.MountId == 9 && (d.Flags & EntityFlags.Hostile) != 0 && (d.Flags & EntityFlags.Protected) != 0, "flags (the top bit too) + mount");
+        var horses = new System.Collections.Generic.List<EntityState>
+        {
+            new EntityState { Model = 5, Outfit = 9, Flags = EntityFlags.PlayerHorse, Position = new Vec3(1, 0, 0) },
+            new EntityState { Model = 5, Outfit = 8, Flags = EntityFlags.Animal, Position = new Vec3(1, 0, 0) },
+            new EntityState { Model = 5, Outfit = 7, Flags = EntityFlags.PlayerHorse | EntityFlags.Dead, Position = new Vec3(0, 0, 0) },
+        };
+        Check(EntityState.PlayerOutfit(5, new Vec3(0, 0, 0), horses) == 9, "the player's horse outfit, not a wild one and not a dead one");
+        Check(EntityState.PlayerOutfit(5, new Vec3(100, 0, 0), horses) == 0 && EntityState.PlayerOutfit(4, new Vec3(0, 0, 0), horses) == 0, "no outfit when the horse packet has none for this breed here");
         Check(Protocol.Read(packets[0], packets[0].Length - 5) == null, "truncated world ignored");
     }
 

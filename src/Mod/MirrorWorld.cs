@@ -1272,6 +1272,10 @@ namespace RDR2Coop.Mod
 
         List<EntityState> _lastStates = new List<EntityState>();
 
+        // The outfit on their horse in the snapshot we already have. 0 when that
+        // packet has no outfit for a horse of this breed near them.
+        public uint PlayerHorseOutfit(uint model, Vec3 at) => EntityState.PlayerOutfit(model, at, _lastStates);
+
         // An enemy near `p` that fights (shoots or targets a player) right now.
         public bool CombatNear(Vector3 p, float radius) => _lastStates.Any(e =>
             !e.Dead && (e.Flags & EntityFlags.Hostile) != 0 && ((e.Flags & EntityFlags.Shooting) != 0 || e.Aim != 0)

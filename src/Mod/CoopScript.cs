@@ -45,6 +45,7 @@ namespace RDR2Coop.Mod
             public Appearance MountLook;   // their own horse's look (saddle, coat...)
             public bool HasMountLook;
             public uint AppliedMountLook;
+            public uint AppliedMountOutfit;
             public int AppliedMountHorse;
             public long BindSince;
             public bool BindSaid, QuietSaid, DeadSaid;
@@ -1157,9 +1158,24 @@ namespace RDR2Coop.Mod
                 }
                 else if (!_tables.Sit(kv.Key, r.Puppet, st, now)) r.Puppet.Follow(aboard, now, ride);   // at a card table: seated there, not steered
                 r.Puppet.Carried.Show(r.Puppet, st, now);   // what they carry (Visuals.Carrying): no order of its own, it rides along whichever of those steered
-                // Their horse's saddle and coat, once their horse is here (same breed only).
+                // Their horse's saddle is the look already on the horse packet. The outfit
+                // is the one already on their horse in the world snapshot, and only that.
                 int horse = r.Puppet.HorseHandle;
-                bool scene = hold || Cutscenes.Playing;
+                bool scene = hold || Cutscenes.Playing || MissionProbe.ReleaseTick;
+                if (!scene && horse != 0)
+                {
+                    var world = _bubbleMode ? (_bubbleMirrors.TryGetValue(kv.Key, out var bm) ? bm : null)
+                        : kv.Key == _owner && _owner != _link.MyId ? _mirror : null;
+                    var at = (st.Flags & StateFlags.Mounted) != 0 ? st.MountPosition : st.Position;
+                    uint outfit = world != null ? world.PlayerHorseOutfit(r.Puppet.HorseModel, at) : 0;
+                    if (outfit != 0 && (outfit != r.AppliedMountOutfit || horse != r.AppliedMountHorse))
+                    {
+                        Looks.EquipOutfit(horse, outfit);
+                        r.AppliedMountOutfit = outfit;
+                        r.AppliedMountHorse = horse;
+                        r.AppliedMountLook = 0;
+                    }
+                }
                 if (!scene && horse != 0 && r.HasMountLook && r.MountLook.Model == r.Puppet.HorseModel
                     && (r.MountLook.Signature() != r.AppliedMountLook || horse != r.AppliedMountHorse))
                 {
@@ -1194,6 +1210,7 @@ namespace RDR2Coop.Mod
                     PED._SET_PED_PROMPT_NAME(r.Puppet.Handle, lockName);
                 puppets[kv.Key] = r.Puppet;
             }
+            _law.ShowPursuit(puppets, id => _remotes.TryGetValue(id, out var wr) && wr.HasLast ? wr.Last : (PlayerState?)null, now);
             // The browser has the keys. In a mini-game or activity (a card table, fishing, the bath...) no ride starts
             // (and F stays the game's): it counts as being down.
             if (!_browser.IsOpen) _ride.Tick(me.Handle, _down.IsDown || Activities.Busy, puppets, id => _remotes[id].Last, _link, now);
