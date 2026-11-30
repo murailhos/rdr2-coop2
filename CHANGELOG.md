@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A rider does not start a new aim during a hold. The horse keeps the steer it already has.
+
 - A speech frame that already played is not played again.
 
 - A missing speech frame does not move the mouth. A late copy of a line that was already shown does not play it again. A wave, a greet, and an antagonize go out on the emote packet. A whistle does not.

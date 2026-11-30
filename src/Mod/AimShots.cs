@@ -113,9 +113,12 @@ namespace RDR2Coop.Mod
         }
 
         // Horseback: the horse keeps its steer. The rider only aims when the
-        // point is not on the horse itself.
+        // point is not on the horse itself. A hold does not start that aim.
         public void Mounted(int ped, PlayerState s, long now)
         {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
             bool aim = Visuals.Aiming && (s.Pose & PoseFlags.Aiming) != 0 && s.Weapon != 0;
             if (!aim)
             {
