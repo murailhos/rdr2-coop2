@@ -159,6 +159,14 @@ namespace RDR2Coop.Mod
             act.Scenario = want;
             act.Ms = now;
             if (want == 0) return false;
+            bool held = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!held && CampPlay.OnGround(want) && !TASK.DOES_SCENARIO_EXIST_IN_AREA(at, 1.5f, true, 0, false))
+            {
+                TASK.TASK_START_SCENARIO_IN_PLACE_HASH(ped, want, 0, true, 0, s.Heading, false);
+                CoopScript.Log($"camp: stand-in plays {want:X8}");
+                return true;
+            }
             MirrorWorld.PlayScenario(ped, want, at, s.Heading);
             CoopScript.Log($"a stand-in plays scenario {want:X8}");
             return true;

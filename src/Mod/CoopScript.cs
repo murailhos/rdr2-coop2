@@ -141,8 +141,9 @@ namespace RDR2Coop.Mod
         long _lastSendMs, _lastTickMs;
         PlayerState _sentState;
         bool _haveState;
-        long _drunkMs;
-        byte _drunkByte;
+        long _drunkMs, _wantedMs;
+        byte _drunkByte, _wantedShown;
+        int _wantedMirrored = -1;
         bool _drunkOn;
 
         public CoopScript()
@@ -1207,6 +1208,8 @@ namespace RDR2Coop.Mod
             PlayerState? hostState = _remotes.TryGetValue(_link.HostId, out var hr) && hr.HasLast ? hr.Last : (PlayerState?)null;
             if (!_link.IAmHost && hostState.HasValue && MissionProbe.StoryMission)
                 ShareDrunk(me.Handle, hostState.Value.Drunk, now);
+            if (owner != myId && _remotes.TryGetValue(owner, out var area) && area.HasLast)
+                ShareWanted(area.Last, now);
             Trace("tick: party");
             _party.Tick(_link, TableGames.Busy ? null : hostState, now);   // at a table: no fading or fetching us
             Trace("tick: cutscenes");
@@ -1489,11 +1492,17 @@ namespace RDR2Coop.Mod
             {
                 s.HorseHealth = _sentState.HorseHealth;
                 s.HorseStamina = _sentState.HorseStamina;
+                s.Wanted = _sentState.Wanted;
             }
-            else if ((s.Flags & StateFlags.Mounted) != 0 && horse != null && horse.Exists())
+            else
             {
-                s.HorseHealth = HorseByte(horse.Handle, true);
-                s.HorseStamina = HorseByte(horse.Handle, false);
+                if ((s.Flags & StateFlags.Mounted) != 0 && horse != null && horse.Exists())
+                {
+                    s.HorseHealth = HorseByte(horse.Handle, true);
+                    s.HorseStamina = HorseByte(horse.Handle, false);
+                }
+                try { s.Wanted = WantedShare.Pack(LAW.GET_WANTED_SCORE(PLAYER.PLAYER_ID())); }
+                catch (Exception) { s.Wanted = _sentState.Wanted; }
             }
             NoteHands(me.Handle);
             return s;
@@ -1549,6 +1558,37 @@ namespace RDR2Coop.Mod
                 if (i >= 0) _link.SendNotice(Protocol.Broadcast, NoticeKind.Emote, EmoteList.Line(i));
             }
             was = on;
+        }
+
+        // The area owner's wanted score, including a clear. A story mission keeps its own law.
+        // Not on a hold tick: that tick does not take a new native.
+        void ShareWanted(PlayerState st, long now)
+        {
+            if (!st.WantedKnown || !Sync.Law) return;
+            if ((st.Flags & StateFlags.InMission) != 0 || MissionProbe.StoryMission) return;
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick) return;
+            if (now - _wantedMs < 500 && st.Wanted == _wantedShown) return;
+            _wantedMs = now;
+            int mine;
+            try { mine = LAW.GET_WANTED_SCORE(PLAYER.PLAYER_ID()); }
+            catch (Exception) { return; }
+            if (mine < 0) mine = 0;
+            int next = WantedShare.Next(mine, st.Wanted, true, _wantedMirrored);
+            _wantedShown = st.Wanted;
+            if (next == mine)
+            {
+                if (next == st.Wanted) _wantedMirrored = next;
+                return;
+            }
+            try
+            {
+                if (next == 0) LAW.CLEAR_WANTED_SCORE(PLAYER.PLAYER_ID());
+                else LAW.SET_WANTED_SCORE(PLAYER.PLAYER_ID(), next);
+            }
+            catch (Exception) { return; }
+            _wantedMirrored = next;
+            Log(next == 0 ? "wanted: the area is clear" : $"wanted: the area's score is {next}");
         }
 
         // The guest's own Arthur stays sober unless we set it: the story only

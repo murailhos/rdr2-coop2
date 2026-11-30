@@ -2149,6 +2149,18 @@ static class NetTests
         Check(EmoteRules.Want(0xFEA62BA1, 1.4f, 0.4f) == 0, "they walk off: stands up");
         Check(EmoteRules.Want(0xFEA62BA1, 0f, 5f) == 0, "still on its way to them: walks there first");
         Check(EmoteRules.Want(0, 0f, 0f) == 0, "no scenario (or a player before 0.8.0): nothing");
+        Check(CampPlay.Hash("CRIME_MURDER") == LawRules.Murder, "the camp hash is the game's joaat");
+        Check(CampPlay.OnGround(CampPlay.Hash("WORLD_CAMP_FIRE_SIT_GROUND")), "a campfire sit plays on the ground");
+        Check(CampPlay.OnGround(CampPlay.Hash("WORLD_HUMAN_SLEEP_GROUND_ARM")), "sleeping on the ground is a camp act");
+        Check(CampPlay.OnGround(CampPlay.Hash("WORLD_HUMAN_SIT_GROUND_COFFEE")), "coffee at camp plays on the ground");
+        Check(CampPlay.OnGround(CampPlay.Hash("WORLD_HUMAN_SIT_GUITAR")), "a guitar at camp plays on the ground");
+        Check(!CampPlay.OnGround(CampPlay.Hash("PROP_HUMAN_SEAT_CHAIR")) && !CampPlay.OnGround(0), "a chair is not a ground camp act");
+        Check(WantedShare.Pack(-1) == 0 && WantedShare.Pack(0) == 0 && WantedShare.Pack(40) == 40 && WantedShare.Pack(400) == 255, "wanted packs into a byte");
+        Check(WantedShare.Next(10, 40, false, -1) == 10, "an old packet does not change the score");
+        Check(WantedShare.Next(10, 40, true, -1) == 40, "the area's higher score is taken");
+        Check(WantedShare.Next(80, 40, true, -1) == 80, "a higher score this game booked stays");
+        Check(WantedShare.Next(40, 0, true, 40) == 0, "a clear follows the score we copied");
+        Check(WantedShare.Next(80, 40, true, 40) == 80, "our own crime on top of theirs stays");
     }
 
     static void Near(float a, float b, string what, float tol = 0.01f) =>
@@ -2173,6 +2185,7 @@ static class NetTests
             Drunk = 128,
             HorseHealth = PossePlay.HorseVitals.Pack(0.5f),
             HorseStamina = PossePlay.HorseVitals.Pack(1f),
+            Wanted = 40,
         };
         var bytes = Protocol.State(s);
         var p = Protocol.Read(bytes, bytes.Length);
@@ -2191,21 +2204,24 @@ static class NetTests
         Check(r.Drunk == 128, "drunk level");
         Check(r.HorseHealth == PossePlay.HorseVitals.Pack(0.5f) && r.HorseStamina == PossePlay.HorseVitals.Pack(1f)
               && PossePlay.HorseVitals.Core(r.HorseHealth) > 0 && PossePlay.HorseVitals.Core(r.HorseStamina) == 100, "horse health and stamina");
+        Check(r.Wanted == 40 && r.WantedKnown, "wanted score");
         Check(PossePlay.HorseVitals.Pack(0f) == 1 && PossePlay.HorseVitals.Core(0) == 0, "an empty bar is sent, an old packet is not");
-        var noHorse = Protocol.Read(bytes, bytes.Length - 2);
-        Check(noHorse != null && noHorse.State.Drunk == 128 && noHorse.State.HorseHealth == 0 && noHorse.State.HorseStamina == 0, "a state without the horse cores reads them as 0");
-        var noDrunk = Protocol.Read(bytes, bytes.Length - 3);   // the packet from before the drunk byte
+        var noWanted = Protocol.Read(bytes, bytes.Length - 1);
+        Check(noWanted != null && noWanted.State.HorseStamina == PossePlay.HorseVitals.Pack(1f) && noWanted.State.Wanted == 0 && !noWanted.State.WantedKnown, "a state without the wanted byte leaves it clear");
+        var noHorse = Protocol.Read(bytes, bytes.Length - 3);
+        Check(noHorse != null && noHorse.State.Drunk == 128 && noHorse.State.HorseHealth == 0 && noHorse.State.HorseStamina == 0 && noHorse.State.Wanted == 0, "a state without the horse cores reads them as 0");
+        var noDrunk = Protocol.Read(bytes, bytes.Length - 4);   // the packet from before the drunk byte
         Check(noDrunk != null && noDrunk.State.Honor == HonorTag.Pack(6) && noDrunk.State.Drunk == 0, "a state without drunk reads it as 0");
-        var noHonor = Protocol.Read(bytes, bytes.Length - 4);   // the packet from before the honor byte
+        var noHonor = Protocol.Read(bytes, bytes.Length - 5);   // the packet from before the honor byte
         Check(noHonor != null && noHonor.State.VehicleOwner == 2 && noHonor.State.Honor == 0, "a state without honor reads it as 0");
-        var v080 = Protocol.Read(bytes, bytes.Length - 5);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
+        var v080 = Protocol.Read(bytes, bytes.Length - 6);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
         Check(v080 != null && v080.State.RidingWith == 3 && v080.State.VehicleOwner == 0, "a state without the vehicle owner reads it as 0");
         Near(r.AimAt.Z, 120.5f, "aim point");
         // A state from 0.7.1 (weapon, no pose block) reads with default poses.
-        var v071 = Protocol.Read(bytes, bytes.Length - 33);
+        var v071 = Protocol.Read(bytes, bytes.Length - 34);
         Check(v071 != null && v071.State.Weapon == 0x169F59F7 && v071.State.Pose == PoseFlags.None && v071.State.Carrying == 0, "0.7.1 state");
         // A state from before 0.7.1 (no weapon on the end) still reads, with empty hands.
-        var old = Protocol.Read(bytes, bytes.Length - 33 - 4);
+        var old = Protocol.Read(bytes, bytes.Length - 34 - 4);
         Check(old != null && old.State.Seq == 42 && old.State.Weapon == 0, "old state without the weapon");
     }
 
@@ -2213,7 +2229,7 @@ static class NetTests
     {
         Check(Protocol.Read(new byte[] { 1, 2, 3, 4, 5, 6 }, 6) == null, "bad magic");
         var bytes = Protocol.State(At(1, 5));
-        Check(Protocol.Read(bytes, bytes.Length - 30 - 4 - 3 - 2) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
+        Check(Protocol.Read(bytes, bytes.Length - 30 - 4 - 3 - 2 - 1) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
         var hello = Protocol.Hello("Alice", false);
         Check(Protocol.Read(hello, hello.Length - 2) == null, "truncated name");
         var bad = (byte[])hello.Clone();
