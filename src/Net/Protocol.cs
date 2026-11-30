@@ -179,6 +179,9 @@ namespace RDR2Coop.Net
         public byte Honor;
         // Sent after Honor. 0 = sober, or an older packet. 255 = as drunk as the story gets.
         public byte Drunk;
+        // Sent after Drunk. 0 = on foot, or an older packet. 1 = empty, 255 = full.
+        public byte HorseHealth;
+        public byte HorseStamina;
 
         public bool Mounted => (Flags & StateFlags.Mounted) != 0;
         public bool Dead => (Flags & StateFlags.Dead) != 0;
@@ -606,6 +609,8 @@ namespace RDR2Coop.Net
             w.Write(s.VehicleOwner);
             w.Write(s.Honor);
             w.Write(s.Drunk);
+            w.Write(s.HorseHealth);
+            w.Write(s.HorseStamina);
         }
 
         static PlayerState ReadState(BinaryReader r)
@@ -642,6 +647,8 @@ namespace RDR2Coop.Net
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.VehicleOwner = r.ReadByte();   // absent before 0.9.0-beta.9
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.Honor = r.ReadByte();         // absent before the honor line
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.Drunk = r.ReadByte();         // absent before the drunk byte
+                if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.HorseHealth = r.ReadByte();  // absent before the horse cores
+                if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.HorseStamina = r.ReadByte();
             }
             return s;
         }

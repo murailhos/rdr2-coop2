@@ -54,6 +54,7 @@ namespace RDR2Coop.Mod
         int _dlgEpoch, _dlgGen, _dlgSeq, _dlgCp = int.MinValue, _dlgStart, _dlgResend, _dlgIndex = -1, _dlgChoices;
         uint _spokenId, _dlgHash;
         string _dlgMission = "", _dlgRoot = "", _dlgSpeaker = "", _dlgText = "", _lineKey = "";
+        readonly string[] _dlgChoice = new string[PossePlay.Reel.MaxChoices];
         bool _dlgOpen;
         string _textMission;
         bool _capAsked, _rideLogged;
@@ -212,7 +213,7 @@ namespace RDR2Coop.Mod
             else MissionAssist.CompleteBand(false);
             if (!link.IAmHost && _lines.Visible(Environment.TickCount))
             {
-                if (!_lineLocal && SpeechTap.AudioLive) DrawSpoken(_lines.Speaker, _lines.Text);
+                if (!_lineLocal && SpeechTap.AudioLive) DrawSpoken(_lines.Speaker, _lines.Text, true);
             }
             else if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link))
             {
@@ -281,6 +282,12 @@ namespace RDR2Coop.Mod
             if (PossePlay.TryDlg(text, out spoken))
             {
                 if (link.IAmHost || from != link.HostId) return;
+                if (spoken.Choice)
+                {
+                    if (_lines.Offer(spoken, Environment.TickCount))
+                        CoopScript.Log("conversation choice: " + (spoken.ChoiceIndex + 1) + " " + spoken.Text);
+                    return;
+                }
                 if (_lines.Offer(spoken, Environment.TickCount) && !spoken.Advance && !spoken.End)
                 {
                     if (spoken.Epoch > 0)
@@ -376,6 +383,7 @@ namespace RDR2Coop.Mod
             _dlgSpeaker = "";
             _dlgText = "";
             _lineKey = "";
+            ClearChoices();
         }
 
         // Arthur, or Lenny (and the other named riders) while a line is actually
@@ -460,6 +468,7 @@ namespace RDR2Coop.Mod
             _dlgRoot = "";
             _dlgIndex = -1;
             _dlgText = "";
+            ClearChoices();
             string moved = PossePlay.DlgGen(mission, _dlgGen);
             if (moved != null && link != null)
                 link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, moved);
@@ -492,6 +501,7 @@ namespace RDR2Coop.Mod
             _dlgChoices = 0;
             _dlgSpeaker = speaker;
             _dlgText = sentence;
+            TakeChoices(_lineKey, sentence);
             _dlgHash = _spokenId;
             _dlgOpen = true;
             if (!SendOpen(link, true))
@@ -499,6 +509,7 @@ namespace RDR2Coop.Mod
                 _dlgOpen = false;
                 _dlgHash = 0;
                 _dlgText = "";
+                ClearChoices();
                 _dlgSeq--;
             }
         }
@@ -518,8 +529,47 @@ namespace RDR2Coop.Mod
             if (wire == null) return false;
             _dlgResend = now + 2000;
             link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
+            for (int i = 0; i < _dlgChoices && i < _dlgChoice.Length; i++)
+            {
+                string option = PossePlay.DlgChoice(_dlgMission, epoch, _dlgGen < 1 ? 1 : _dlgGen, _dlgSeq, i, _dlgChoice[i]);
+                if (option != null) link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, option);
+            }
             if (force) CoopScript.Log(age == 0 ? "conversation: " + wire : "conversation: still open, sent again");
             return true;
+        }
+
+        // SAL1_RIDE_LN1_C1 and the next few, and only while the tick is allowed to read text.
+        // A missing label ends the list. Prompt handles are not walked.
+        void TakeChoices(string lineKey, string spoken)
+        {
+            ClearChoices();
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick || Cutscenes.Playing)
+                return;
+            for (int n = 1; n <= PossePlay.Reel.MaxChoices; n++)
+            {
+                string key = PossePlay.ChoiceLabel(lineKey, n);
+                if (key == null) break;
+                string raw = null;
+                try
+                {
+                    if (!HUD.DOES_TEXT_LABEL_EXIST(key)) break;
+                    raw = HUD.GET_FILENAME_FOR_AUDIO_CONVERSATION(key);
+                }
+                catch (Exception) { break; }
+                string cap = PossePlay.CaptionLine(raw);
+                string sentence;
+                if (cap == null || !PossePlay.TryCaption(cap, out sentence)) break;
+                if (sentence == spoken) break;
+                _dlgChoice[n - 1] = sentence;
+                _dlgChoices = n;
+            }
+        }
+
+        void ClearChoices()
+        {
+            _dlgChoices = 0;
+            for (int i = 0; i < _dlgChoice.Length; i++) _dlgChoice[i] = null;
         }
 
         void EndDlg(ServerLink link)
@@ -528,6 +578,7 @@ namespace RDR2Coop.Mod
             string wire = PossePlay.DlgEnd(_dlgMission, _dlgGen, _dlgSeq);
             _dlgOpen = false;
             _dlgText = "";
+            ClearChoices();
             _dlgResend = 0;
             if (wire != null && link != null) link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
         }
@@ -850,12 +901,12 @@ namespace RDR2Coop.Mod
                 speaker = text.Substring(0, colon).Trim();
                 text = text.Substring(colon + 1).Trim();
             }
-            DrawSpoken(speaker, text);
+            DrawSpoken(speaker, text, false);
         }
 
         // Bottom centre, the way a spoken line sits. Not drawn while his own
         // game is already showing a scripted line, so the two don't stack.
-        void DrawSpoken(string speaker, string text)
+        void DrawSpoken(string speaker, string text, bool choices)
         {
             if (Cutscenes.Playing || MissionProbe.InMissionScene) return;
             try
@@ -866,12 +917,28 @@ namespace RDR2Coop.Mod
             catch (Exception) { }
             var lines = PossePlay.Present(speaker, text);
             if (lines == null) return;
-            float y = lines.Length > 1 ? 0.888f : 0.912f;
+            int nChoice = 0;
+            if (choices)
+                for (int i = 0; i < PossePlay.Reel.MaxChoices; i++)
+                    if (!string.IsNullOrEmpty(_lines.Choice(i))) nChoice++;
+            float y = (lines.Length > 1 ? 0.888f : 0.912f) - 0.028f * nChoice;
             for (int i = 0; i < lines.Length; i++)
             {
                 float x = Ui.Mid(0.5f, lines[i].Plain, 0.35f);
                 Ui.Subtitle(lines[i].Marked, lines[i].Plain, x, y, 0.35f);
                 y += 0.030f;
+            }
+            if (!choices) return;
+            for (int i = 0; i < PossePlay.Reel.MaxChoices; i++)
+            {
+                string option = _lines.Choice(i);
+                if (string.IsNullOrEmpty(option)) continue;
+                string row = (i + 1).ToString() + "  " + option;
+                var shown = PossePlay.Present("", row);
+                if (shown == null) continue;
+                float x = Ui.Mid(0.5f, shown[0].Plain, 0.32f);
+                Ui.Subtitle(shown[0].Marked, shown[0].Plain, x, y, 0.32f);
+                y += 0.028f;
             }
         }
 

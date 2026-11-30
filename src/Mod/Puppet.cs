@@ -31,6 +31,7 @@ namespace RDR2Coop.Mod
         public static bool CarryGroup;
         bool _carrying;
         bool _wasMounted, _horseMiss;
+        byte _coreHealth, _coreStamina;
         uint _badMount;
         bool _catchHits;
         bool _missionMark;
@@ -314,9 +315,12 @@ namespace RDR2Coop.Mod
             {
                 if (WaitingHorses.Take(_horse)) _lastTaskMs = 0;   // back on the horse that waited: steer it afresh
                 PED.SET_PED_ONTO_MOUNT(_ped, _horse, -1, true);
+                _coreHealth = 0;
+                _coreStamina = 0;
                 _wasMounted = true;
             }
             int me = PLAYER.PLAYER_PED_ID();
+            if (!hold) ApplyHorse(s);
             bool carrying = PED.IS_PED_ON_MOUNT(me) && PED.GET_MOUNT(me) == _horse;
             if (carrying != _carrying)
             {
@@ -345,6 +349,24 @@ namespace RDR2Coop.Mod
             _lastTaskMs = 0;
         }
 
+        // Her horse's health and stamina cores. Not during a hold: that tick does not take a new native.
+        void ApplyHorse(PlayerState s)
+        {
+            if (_horse == 0 || MissionProbe.ReleaseTick) return;
+            if (s.HorseHealth == 0 && s.HorseStamina == 0) return;
+            if (s.HorseHealth == _coreHealth && s.HorseStamina == _coreStamina) return;
+            try
+            {
+                int health = PossePlay.HorseVitals.Core(s.HorseHealth);
+                int stamina = PossePlay.HorseVitals.Core(s.HorseStamina);
+                if (health > 0) ATTRIBUTE._SET_ATTRIBUTE_CORE_VALUE(_horse, 0, health);
+                if (stamina > 0) ATTRIBUTE._SET_ATTRIBUTE_CORE_VALUE(_horse, 1, stamina);
+                _coreHealth = s.HorseHealth;
+                _coreStamina = s.HorseStamina;
+            }
+            catch (System.Exception) { }
+        }
+
         void DeleteHorse()
         {
             WaitingHorses.Take(_horse);
@@ -352,6 +374,8 @@ namespace RDR2Coop.Mod
             Peds.Delete(_horse);
             _horse = 0;
             _horseModel = 0;
+            _coreHealth = 0;
+            _coreStamina = 0;
             _wasMounted = false;
         }
 

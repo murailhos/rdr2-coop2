@@ -374,6 +374,8 @@ namespace RDR2Coop.Net
             public int StartTick;
             public int LineIndex;
             public int ChoiceCount;
+            public int ChoiceIndex;
+            public bool Choice;
             public uint LineId;
             public string Root;
             public string Speaker;
@@ -411,6 +413,27 @@ namespace RDR2Coop.Net
             string r = !string.IsNullOrEmpty(root) && Token(root) ? root : "-";
             return string.Format(CultureInfo.InvariantCulture, "dlg v {0} {1} {2} {3} {4} {5} {6} {7:X8} {8} {9} {10} {11}",
                 mission, epoch, generation, seq, r, lineIndex, startTick, lineId, who, choices, ageMs, body);
+        }
+
+        // The line's own choice labels, SAL1_RIDE_LN1_C1 onward. Not a prompt list.
+        public static string ChoiceLabel(string lineKey, int n)
+        {
+            if (n < 1 || n > Reel.MaxChoices || !IsLabelKey(lineKey)) return null;
+            string key = lineKey + "_C" + n.ToString(CultureInfo.InvariantCulture);
+            if (!IsLabelKey(key)) return null;
+            return key;
+        }
+
+        // One choice under the open line. Index is 0..3.
+        public static string DlgChoice(string mission, int epoch, int generation, int seq, int index, string text)
+        {
+            if (!Token(mission) || epoch < 1 || epoch > 9999 || generation < 1 || generation > 9999 || seq < 1 || seq > 99999) return null;
+            if (index < 0 || index >= Reel.MaxChoices) return null;
+            string body = StripCodes(text);
+            if (!HasLetter(body) || IsLabelKey(body) || IsNullLine(body) || IsBareHash(body)) return null;
+            if (body.Length > 80) body = body.Substring(0, 80);
+            return string.Format(CultureInfo.InvariantCulture, "dlg o {0} {1} {2} {3} {4} {5}",
+                mission, epoch, generation, seq, index, body);
         }
 
         public static string DlgBegin(string mission, int generation, int seq, int ageMs, uint lineId, string speaker, string text)
@@ -488,6 +511,30 @@ namespace RDR2Coop.Net
                 line.Text = heard;
                 return true;
             }
+            if (p.Length >= 8 && p[0] == "dlg" && p[1] == "o" && Token(p[2]))
+            {
+                int epochO, genO, seqO, indexO;
+                if (!Num(p[3], out epochO) || epochO < 1 || epochO > 9999) return false;
+                if (!Num(p[4], out genO) || genO < 1 || genO > 9999) return false;
+                if (!Num(p[5], out seqO) || seqO < 1 || seqO > 99999) return false;
+                if (!Num(p[6], out indexO) || indexO < 0 || indexO >= Reel.MaxChoices) return false;
+                var picked = new StringBuilder();
+                for (int i = 7; i < p.Length; i++)
+                {
+                    if (picked.Length > 0) picked.Append(' ');
+                    picked.Append(p[i]);
+                }
+                string option = StripCodes(picked.ToString());
+                if (!HasLetter(option) || IsLabelKey(option) || IsNullLine(option) || IsBareHash(option)) return false;
+                line.Mission = p[2];
+                line.Epoch = epochO;
+                line.Generation = genO;
+                line.Seq = seqO;
+                line.ChoiceIndex = indexO;
+                line.Choice = true;
+                line.Text = option;
+                return true;
+            }
             if (p.Length < 5 || p[0] != "dlg" || !Token(p[2])) return false;
             int gen, seq;
             if (!Num(p[3], out gen) || gen < 1 || gen > 9999) return false;
@@ -522,17 +569,29 @@ namespace RDR2Coop.Net
         public sealed class Reel
         {
             public const int MaxMs = 8000;
+            public const int MaxChoices = 4;
             public int Generation { get; private set; }
             public int Seq { get; private set; }
             public string Mission { get; private set; }
             public string Speaker { get; private set; }
             public string Text { get; private set; }
             public bool Showing { get; private set; }
+            readonly string[] _choice = new string[MaxChoices];
             int _shownAt;
+
+            public string Choice(int index) => index >= 0 && index < MaxChoices ? _choice[index] : null;
 
             public bool Offer(Dlg line, int now)
             {
                 if (line.Mission == null || line.Generation < 1) return false;
+                if (line.Choice)
+                {
+                    if (!Showing || line.Generation != Generation || line.Seq != Seq) return false;
+                    if (line.ChoiceIndex < 0 || line.ChoiceIndex >= MaxChoices || string.IsNullOrEmpty(line.Text)) return false;
+                    if (_choice[line.ChoiceIndex] == line.Text) return false;
+                    _choice[line.ChoiceIndex] = line.Text;
+                    return true;
+                }
                 if (line.Advance)
                 {
                     if (Mission != null && line.Mission != Mission)
@@ -540,12 +599,14 @@ namespace RDR2Coop.Net
                         Generation = 0;
                         Seq = 0;
                         Showing = false;
+                        ClearChoices();
                     }
                     if (line.Generation <= Generation) return false;
                     Generation = line.Generation;
                     Mission = line.Mission;
                     Seq = 0;
                     Showing = false;
+                    ClearChoices();
                     return true;
                 }
                 if (line.Seq < 1) return false;
@@ -567,6 +628,7 @@ namespace RDR2Coop.Net
                 {
                     if (!Showing || line.Seq != Seq) return false;
                     Showing = false;
+                    ClearChoices();
                     return true;
                 }
                 if (line.Seq <= Seq || string.IsNullOrEmpty(line.Text)) return false;
@@ -574,6 +636,7 @@ namespace RDR2Coop.Net
                 Speaker = line.Speaker ?? "";
                 Text = line.Text;
                 Showing = true;
+                ClearChoices();
                 int age = line.AgeMs < 0 ? 0 : line.AgeMs > MaxMs ? MaxMs : line.AgeMs;
                 _shownAt = now - age;
                 return true;
@@ -594,6 +657,35 @@ namespace RDR2Coop.Net
                 Mission = null;
                 Speaker = null;
                 Text = null;
+                ClearChoices();
+            }
+
+            void ClearChoices()
+            {
+                for (int i = 0; i < _choice.Length; i++) _choice[i] = null;
+            }
+        }
+
+        // 0 means the byte was not on the packet. A real reading is 1 (empty) through 255 (full).
+        public static class HorseVitals
+        {
+            public static byte Pack(float fraction)
+            {
+                if (float.IsNaN(fraction) || float.IsInfinity(fraction) || fraction < 0f) fraction = 0f;
+                if (fraction > 1f) fraction = 1f;
+                int b = (int)Math.Round(fraction * 254f) + 1;
+                if (b < 1) b = 1;
+                if (b > 255) b = 255;
+                return (byte)b;
+            }
+
+            public static int Core(byte packed)
+            {
+                if (packed == 0) return 0;
+                int c = (packed * 100 + 254) / 255;
+                if (c < 1) c = 1;
+                if (c > 100) c = 100;
+                return c;
             }
         }
 

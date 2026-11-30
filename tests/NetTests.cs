@@ -330,6 +330,15 @@ static class NetTests
         Check(PossePlay.DlgEvent("saloon1", 1, 1, 1, "SAL1", 0, 0, 1, "Arthur", 0, 0, "NULL") == null, "NULL is not a conversation");
         string unknown = PossePlay.DlgEvent("saloon1", 1, 1, 4, null, -1, -20, 9, "Arthur", 0, 0, "Hello there.");
         Check(PossePlay.TryDlg(unknown, out d) && d.Root == "" && d.LineIndex == -1 && d.StartTick == -20 && d.Seq == 4, "no root yet, the line still sequences");
+        Check(PossePlay.ChoiceLabel("SAL1_RIDE_LN1", 1) == "SAL1_RIDE_LN1_C1" && PossePlay.ChoiceLabel("SAL1_RIDE_LN1", 4) == "SAL1_RIDE_LN1_C4", "a choice label sits on the line");
+        Check(PossePlay.ChoiceLabel("You sure about this", 1) == null && PossePlay.ChoiceLabel("SAL1_RIDE_LN1", 5) == null, "a sentence is not a choice label");
+        string pick = PossePlay.DlgChoice("saloon1", 1, 2, 3, 0, "I am sure.");
+        Check(PossePlay.TryDlg(pick, out d) && d.Choice && d.ChoiceIndex == 0 && d.Text == "I am sure." && d.Seq == 3, "a choice under the open line");
+        Check(reel.Offer(d, 4600) && reel.Choice(0) == "I am sure.", "the guest keeps the choice with the line");
+        Check(PossePlay.TryDlg(pick, out d) && !reel.Offer(d, 4700), "the same choice is not applied twice");
+        Check(PossePlay.DlgChoice("saloon1", 1, 2, 3, 0, "SAL1_RIDE_LN1_C1") == null && PossePlay.DlgChoice("saloon1", 1, 2, 3, 0, "NULL") == null, "an unresolved choice is not sent");
+        string later = PossePlay.DlgBegin("saloon1", 2, 4, 0, 11, "Arthur", "After that.");
+        Check(PossePlay.TryDlg(later, out d) && reel.Offer(d, 4800) && reel.Choice(0) == null, "the next line clears the choices");
     }
 
     static void SpeechWire()
@@ -2162,6 +2171,8 @@ static class NetTests
             Carrying = 0x11223344, CarryKind = 1, Wet = 200, Dirt = 50, Health = 180, RidingWith = 3, VehicleOwner = 2,
             Honor = HonorTag.Pack(6),
             Drunk = 128,
+            HorseHealth = PossePlay.HorseVitals.Pack(0.5f),
+            HorseStamina = PossePlay.HorseVitals.Pack(1f),
         };
         var bytes = Protocol.State(s);
         var p = Protocol.Read(bytes, bytes.Length);
@@ -2178,18 +2189,23 @@ static class NetTests
         Check(r.VehicleOwner == 2, "vehicle owner (bubbles)");
         Check(r.Honor == HonorTag.Pack(6) && HonorTag.Trait(r.Honor) == "honorable", "honor line");
         Check(r.Drunk == 128, "drunk level");
-        var noDrunk = Protocol.Read(bytes, bytes.Length - 1);   // the packet from before the drunk byte
+        Check(r.HorseHealth == PossePlay.HorseVitals.Pack(0.5f) && r.HorseStamina == PossePlay.HorseVitals.Pack(1f)
+              && PossePlay.HorseVitals.Core(r.HorseHealth) > 0 && PossePlay.HorseVitals.Core(r.HorseStamina) == 100, "horse health and stamina");
+        Check(PossePlay.HorseVitals.Pack(0f) == 1 && PossePlay.HorseVitals.Core(0) == 0, "an empty bar is sent, an old packet is not");
+        var noHorse = Protocol.Read(bytes, bytes.Length - 2);
+        Check(noHorse != null && noHorse.State.Drunk == 128 && noHorse.State.HorseHealth == 0 && noHorse.State.HorseStamina == 0, "a state without the horse cores reads them as 0");
+        var noDrunk = Protocol.Read(bytes, bytes.Length - 3);   // the packet from before the drunk byte
         Check(noDrunk != null && noDrunk.State.Honor == HonorTag.Pack(6) && noDrunk.State.Drunk == 0, "a state without drunk reads it as 0");
-        var noHonor = Protocol.Read(bytes, bytes.Length - 2);   // the packet from before the honor byte
+        var noHonor = Protocol.Read(bytes, bytes.Length - 4);   // the packet from before the honor byte
         Check(noHonor != null && noHonor.State.VehicleOwner == 2 && noHonor.State.Honor == 0, "a state without honor reads it as 0");
-        var v080 = Protocol.Read(bytes, bytes.Length - 3);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
+        var v080 = Protocol.Read(bytes, bytes.Length - 5);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
         Check(v080 != null && v080.State.RidingWith == 3 && v080.State.VehicleOwner == 0, "a state without the vehicle owner reads it as 0");
         Near(r.AimAt.Z, 120.5f, "aim point");
         // A state from 0.7.1 (weapon, no pose block) reads with default poses.
-        var v071 = Protocol.Read(bytes, bytes.Length - 31);
+        var v071 = Protocol.Read(bytes, bytes.Length - 33);
         Check(v071 != null && v071.State.Weapon == 0x169F59F7 && v071.State.Pose == PoseFlags.None && v071.State.Carrying == 0, "0.7.1 state");
         // A state from before 0.7.1 (no weapon on the end) still reads, with empty hands.
-        var old = Protocol.Read(bytes, bytes.Length - 31 - 4);
+        var old = Protocol.Read(bytes, bytes.Length - 33 - 4);
         Check(old != null && old.State.Seq == 42 && old.State.Weapon == 0, "old state without the weapon");
     }
 
@@ -2197,7 +2213,7 @@ static class NetTests
     {
         Check(Protocol.Read(new byte[] { 1, 2, 3, 4, 5, 6 }, 6) == null, "bad magic");
         var bytes = Protocol.State(At(1, 5));
-        Check(Protocol.Read(bytes, bytes.Length - 30 - 4 - 3) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
+        Check(Protocol.Read(bytes, bytes.Length - 30 - 4 - 3 - 2) == null, "truncated state");   // into the fields every version sends (the weapon on the end is optional)
         var hello = Protocol.Hello("Alice", false);
         Check(Protocol.Read(hello, hello.Length - 2) == null, "truncated name");
         var bad = (byte[])hello.Clone();

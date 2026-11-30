@@ -1466,8 +1466,40 @@ namespace RDR2Coop.Mod
             if (float.IsNaN(drunk) || drunk < 0f) drunk = 0f;
             if (drunk > 1f) drunk = 1f;
             s.Drunk = (byte)(drunk * 255f);
+            bool horseHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (horseHeld)
+            {
+                s.HorseHealth = _sentState.HorseHealth;
+                s.HorseStamina = _sentState.HorseStamina;
+            }
+            else if ((s.Flags & StateFlags.Mounted) != 0 && horse != null && horse.Exists())
+            {
+                s.HorseHealth = HorseByte(horse.Handle, true);
+                s.HorseStamina = HorseByte(horse.Handle, false);
+            }
             NoteHands(me.Handle);
             return s;
+        }
+
+        // The horse's own bars. 0 stays "not sent". Empty is 1, full is 255.
+        static byte HorseByte(int ped, bool health)
+        {
+            try
+            {
+                float fraction;
+                if (health)
+                {
+                    int max = PED.GET_PED_MAX_HEALTH(ped);
+                    if (max <= 0) return 0;
+                    int now = ENTITY.GET_ENTITY_HEALTH(ped);
+                    if (now < 0) now = 0;
+                    fraction = now / (float)max;
+                }
+                else fraction = PED._GET_PED_STAMINA_NORMALIZED(ped);
+                return PossePlay.HorseVitals.Pack(fraction);
+            }
+            catch (Exception) { return 0; }
         }
 
         // A tonic, a bite, a smoke, or a guitar: one notice on the rising edge.

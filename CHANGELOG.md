@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A conversation line can carry the choice sentences that belong to that line, looked up by the line's own labels. Her horse's health and stamina ride on the end of the state packet. An older packet leaves both at zero.
+
 - A spoken line is a conversation event: mission epoch, checkpoint generation, sequence, root, line index, and the tick it started. The subtitle is one field of that event. A guest who already has the line does not play it again. During a story mission, standing still does not drag anyone or restart the mission. A hit that arrived on the wire is not fired again as a second round.
 
 - A shop fade does not move the clock or a door. A cutscene that is already past 3 seconds is not started again. A line this game can speak plays once; otherwise her voice is the frames, not both.
