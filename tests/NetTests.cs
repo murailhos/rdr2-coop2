@@ -404,6 +404,8 @@ static class NetTests
         play.Push(7 + 501, new byte[] { 11, 12 });
         var jumped = play.Take(true);
         Check(jumped != null && jumped[0] == 11 && play.LastSkip == 501 && play.Gaps == 501, "a 20 s hole is skipped, not played as silence");
+        play.Push(6, new byte[] { 13, 14 });
+        Check(play.Take(true) == null && play.Waiting == 0, "a late frame is not played again");
     }
 
     static void StatsRoundTrip()

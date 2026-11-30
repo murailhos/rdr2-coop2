@@ -114,7 +114,8 @@ namespace RDR2Coop.Net
         public void Push(uint seq, byte[] pcm)
         {
             if (pcm == null || pcm.Length < 2) return;
-            if (_primed && seq < _next && _next - seq < 1000u) return;
+            // Already played, or left behind. A late copy is not the line again.
+            if (_primed && seq < _next) return;
             _q[seq] = pcm;
             while (_q.Count > 24)
             {
@@ -145,6 +146,11 @@ namespace RDR2Coop.Net
             if (!waited || _q.Count == 0) return null;
             uint ahead = 0;
             foreach (uint k in _q.Keys) { ahead = k; break; }
+            if (ahead < _next)
+            {
+                _q.Remove(ahead);
+                return null;
+            }
             uint miss = ahead - _next;
             if (miss >= 1 && miss <= (uint)Fill)
             {
