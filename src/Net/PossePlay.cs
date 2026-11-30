@@ -13,12 +13,16 @@ namespace RDR2Coop.Net
     public static class PossePlay
     {
         public const float WarnMetres = 75f;   // RDO's "return to the mission area" starts here
+        public const float BesideMetres = 4f;  // how far beside the host a second player is set, clear of them
         public const int WarnMs = 10000;       // then the guest is set back on their horse beside the host
         public const int ShowMs = 14000;       // the completion card stays up about as long as Online's
         public const int HeadBone = 21030;     // SKEL_Head
 
         public static bool Warn(bool mission, float metres) =>
             mission && metres > WarnMetres && metres < 20000f;
+
+        // Inside the gap the party already leaves beside the host. Those two do not shove.
+        public static bool SharesGround(Vec3 a, Vec3 b) => Vec3.Distance(a, b) < BesideMetres;
 
         public static bool BringBack(bool mission, float metres, long warnedMs) =>
             Warn(mission, metres) && warnedMs >= WarnMs;

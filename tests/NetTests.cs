@@ -4092,6 +4092,17 @@ static class NetTests
         Check(Protocol.Read(i, i.Length).Party.Members.Count == 0, "invite without members");
         var r = Protocol.PartyPacket(new PartyMsg { Kind = PartyKind.Reward, PartyId = 5, Amount = 12550 });
         Check(Protocol.Read(r, r.Length).Party.Amount == 12550, "reward amount");
+        var ready = Protocol.PartyPacket(new PartyMsg { Kind = PartyKind.Ready, PartyId = 9 });
+        Check(Protocol.Read(ready, ready.Length).Party.Kind == PartyKind.Ready && Protocol.Read(ready, ready.Length).Party.PartyId == 9, "a ready-up rides the party packet");
+        var gate = new MissionReady();
+        Check(gate.CanStart(new byte[] { 1 }), "alone: the mission can start");
+        Check(!gate.CanStart(new byte[] { 1, 2 }) && gate.Mark(1) && !gate.CanStart(new byte[] { 1, 2 }), "one ready is not both");
+        Check(gate.Mark(2) && gate.CanStart(new byte[] { 1, 2, 0 }), "both ready: it can start; a 0 is not a player");
+        Check(!gate.Mark(2) && gate.Has(1), "the same ready is not new");
+        gate.Reset();
+        Check(!gate.Has(1) && !gate.CanStart(new byte[] { 1, 2 }), "a finished mission asks again");
+        var here = new Vec3(0, 0, 0);
+        Check(PossePlay.SharesGround(here, new Vec3(3.9f, 0, 0)) && !PossePlay.SharesGround(here, new Vec3(PossePlay.BesideMetres, 0, 0)), "inside the posse's gap, not on the line");
     }
 
     static void LookStability()

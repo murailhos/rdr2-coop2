@@ -88,6 +88,8 @@ namespace RDR2Coop.Mod
         byte _askedBy;
         long _offerUntil, _lastSay;
         bool _goPending, _moving;
+        public bool MayStart = true;   // false until both players have readied, when there are two
+        bool _readySaid;
 
         // Host side, every tick.
         public void HostTick(ServerLink link, Func<byte, PlayerState?> stateOf, long now)
@@ -112,9 +114,14 @@ namespace RDR2Coop.Mod
             }
             if (_theirsFrom != 0) ClearMarks();   // we host now: the old host's markers go
             HideHerMap();
-            if (_assistPending)
+            if (_assistPending && !MayStart)
+            {
+                if (!MissionProbe.ReleaseTick) SayReady();
+            }
+            else if (_assistPending)
             {
                 _assistPending = false;
+                _readySaid = false;
                 if (!MissionProbe.InMissionScene && _assistAt.HasValue)
                 {
                     var dest = CoopScript.ToGame(_assistAt.Value);
@@ -127,7 +134,8 @@ namespace RDR2Coop.Mod
                 }
             }
             if (MissionProbe.InMissionScene) _pressFrames = 0;
-            else if (_pressFrames > 0) { _pressFrames--; PressStep(); }
+            else if (_pressFrames > 0 && !MayStart) { if (!MissionProbe.ReleaseTick) SayReady(); }
+            else if (_pressFrames > 0) { _readySaid = false; _pressFrames--; PressStep(); }
             if (now - _lastReadMs >= ReadEveryMs)
             {
                 _lastReadMs = now;
@@ -230,9 +238,11 @@ namespace RDR2Coop.Mod
             // A mission of ours started meanwhile (the markers were where missions start), or an activity
             // of ours did (Y isn't ours then): the offer is over.
             if (now > _offerUntil || MissionProbe.StoryMission || Activities.Busy) { _askedBy = 0; _goPending = false; return; }
-            if (_goPending)
+            if (_goPending && !MayStart) { if (!MissionProbe.ReleaseTick) SayReady(); }
+            else if (_goPending)
             {
                 _goPending = false;
+                _readySaid = false;
                 var st = stateOf(_askedBy);
                 if (st.HasValue) GoTo(CoopScript.ToGame(st.Value.Position), link.NameOf(_askedBy));
                 _askedBy = 0;
@@ -641,6 +651,13 @@ namespace RDR2Coop.Mod
         }
 
         bool _saidPress;
+
+        void SayReady()
+        {
+            if (_readySaid) return;
+            _readySaid = true;
+            Say("Co-op: press Y when you're ready. The mission waits until both of you are.");
+        }
 
         public void OnAtObjective(byte from, ServerLink link, long now)
         {

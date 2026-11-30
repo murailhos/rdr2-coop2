@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- Two players inside the gap the party already leaves beside the host do not shove each other. A mission does not start, and does not fetch the other player, until both have readied on the party packet.
+
 - A partner who is down or dead does not keep firing.
 
 - A choice does not appear for a line that was not shown.

@@ -40,6 +40,11 @@ namespace RDR2Coop.Mod
         public bool IsMember => _mode == Mode.Member;
         public bool Near { get; private set; }   // a member within reach of the host (not asked to come over first)
         public bool IsHosting => _mode == Mode.Hosting;
+        public bool MayStartMission { get; private set; } = true;   // two players: false until both have readied
+        readonly MissionReady _ready = new MissionReady();
+        readonly List<byte> _roster = new List<byte>();
+        bool _wasStory;
+        long _readySay;
         public string Status => _mode == Mode.Hosting ? $"mission party on ({_members.Count} with you)"
                               : _mode == Mode.Member ? (_prompt.Asking ? "asked to go to the host (Y/N)" : "in the host's mission party")
                               : _hostOff ? "mission party off" : "no mission party";
@@ -77,6 +82,11 @@ namespace RDR2Coop.Mod
         // Y/N while "going to the host in N s" is on screen.
         public void OnKey(System.Windows.Forms.Keys key, ServerLink link)
         {
+            if (key == System.Windows.Forms.Keys.Y && _roster.Count > 1 && !MayStartMission)
+            {
+                SendReady(link);
+                return;
+            }
             if (_mode != Mode.Member) return;
             if (key == System.Windows.Forms.Keys.N && _prompt.Decline(Environment.TickCount))
             {
@@ -146,13 +156,54 @@ namespace RDR2Coop.Mod
                     _mode = Mode.None;
                     Say($"Co-op: {link.NameOf(from)} ended the mission party");
                     break;
+                case PartyKind.Ready:
+                    if (_partyId != 0 && m.PartyId != 0 && m.PartyId != _partyId) break;
+                    if (from == 0 || from == link.MyId) break;
+                    if (!_ready.Mark(from)) break;
+                    RefreshReady();
+                    CoopScript.Log(MayStartMission ? $"mission ready: {link.NameOf(from)} too; both ready" : $"mission ready: {link.NameOf(from)}");
+                    if (MayStartMission) Say("Co-op: both ready. The mission can start.");
+                    break;
             }
+        }
+
+        void SendReady(ServerLink link)
+        {
+            if (link.MyId == 0 || _ready.Has(link.MyId)) return;
+            _ready.Mark(link.MyId);
+            RefreshReady();
+            link.SendParty(new PartyMsg { Kind = PartyKind.Ready, PartyId = _partyId });
+            Say(MayStartMission ? "Co-op: both ready. The mission can start." : "Co-op: you're ready. The mission waits for them.");
+            CoopScript.Log(MayStartMission ? "mission ready: both" : "mission ready: us");
+        }
+
+        void RefreshReady() => MayStartMission = _roster.Count <= 1 || _ready.CanStart(_roster);
+
+        void NoteReady(ServerLink link, bool story, long now)
+        {
+            if (!story && _wasStory) _ready.Reset();   // the next mission asks again
+            _wasStory = story;
+            _roster.Clear();
+            foreach (var e in link.Roster) if (e.Id != 0 && !_roster.Contains(e.Id)) _roster.Add(e.Id);
+            if (link.MyId != 0 && !_roster.Contains(link.MyId)) _roster.Add(link.MyId);
+            RefreshReady();
+            if (MayStartMission || _roster.Count <= 1) return;
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            if (now - _readySay < 4000) return;
+            _readySay = now;
+            Say(_ready.Has(link.MyId)
+                ? "Co-op: you're ready. The mission waits for them."
+                : "Co-op: press Y when you're ready. The mission waits until both of you are.");
         }
 
         // hostState: the host's latest state (null if we have none yet).
         public void Tick(ServerLink link, PlayerState? hostState, long now)
         {
             if (HostWorld.Swapping) return;   // the host's story is being swapped in: the screen and the player are the restore's
+            bool story = MissionProbe.StoryMission || (hostState.HasValue && (hostState.Value.Flags & StateFlags.InMission) != 0);
+            NoteReady(link, story, now);
             if (_mode == Mode.Hosting)
             {
                 if (!link.IAmHost) { End(link, "you're no longer the host"); return; }
@@ -191,11 +242,13 @@ namespace RDR2Coop.Mod
 
             // Far from the host and about to be faded out or moved: ask first. Close by, we're in their world already.
             // During her mission the timer does not drag them. Y still goes. Nothing restarts the mission.
-            bool story = (host.Flags & StateFlags.InMission) != 0;
-            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted);
+            // Both have to be ready before that mission fetches anyone.
+            bool heldBack = story && !MayStartMission;
+            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted && !heldBack);
             _goNow = false;
             if (wanted && !go)
             {
+                if (heldBack) return;   // Y readies them; the mission is not fetched yet
                 if (_prompt.Asking && now - _lastSay > 2500)   // keep the question on screen: other subtitles would replace it
                 {
                     _lastSay = now;
@@ -217,11 +270,13 @@ namespace RDR2Coop.Mod
             if (_hidden)
             {
                 // The cutscene or transition is over: join the host, then show.
-                if (me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host)) MoveTo(host, link);
+                // Not until both have readied: the mission does not fetch them early.
+                if (!heldBack && me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host)) MoveTo(host, link);
                 Show();
                 return;
             }
             if (RequireAfterScene(host, me, link, now)) return;
+            if (heldBack) return;
             if (far && !SnowBlocked(host))
             {
                 CAM.DO_SCREEN_FADE_OUT(300);
@@ -312,7 +367,7 @@ namespace RDR2Coop.Mod
             var me = Game.Player.Character;
             if (me == null || !me.Exists()) return false;
             double r = host.Heading * Math.PI / 180.0;
-            var at = CoopScript.ToGame(host.Position) + new Vector3((float)Math.Cos(r) * 4f, (float)Math.Sin(r) * 4f, 0f);
+            var at = CoopScript.ToGame(host.Position) + new Vector3((float)Math.Cos(r) * PossePlay.BesideMetres, (float)Math.Sin(r) * PossePlay.BesideMetres, 0f);
             int mover = RideDouble.Mover(me);
             STREAMING.REQUEST_COLLISION_AT_COORD(at);
             for (int i = 0; i < 60 && !ENTITY.HAS_COLLISION_LOADED_AROUND_ENTITY(mover); i++) Script.Yield();

@@ -1249,6 +1249,7 @@ namespace RDR2Coop.Mod
                 ShareWanted(area.Last, now);
             Trace("tick: party");
             _party.Tick(_link, TableGames.Busy ? null : hostState, now);   // at a table: no fading or fetching us
+            _assist.MayStart = _party.MayStartMission;
             Trace("tick: cutscenes");
             if (_link.IAmHost) _cutscenes.HostTick(_link, _owned, _missionProbe.Running ?? MissionProbe.TestMission, _party.IsHosting, now);
             else _cutscenes.GuestTick(_party.IsMember && _party.Near, bubble ? BubbleMirror(_link.HostId) : _mirror, id => _remotes.TryGetValue(id, out var cr) && cr.Puppet != null && cr.Puppet.Exists ? cr.Puppet.Handle : 0, _link.HostId, now);
@@ -1801,6 +1802,7 @@ namespace RDR2Coop.Mod
                 return;
             }
             if (_ride.OnKey(e.KeyCode)) return;
+            if (!Activities.Busy && !_party.MayStartMission && e.KeyCode == Keys.Y) { _party.OnKey(e.KeyCode, _link); return; }
             if (!Activities.Busy && _assist.OnKey(e.KeyCode)) return;
             if (e.KeyCode == Keys.Y || e.KeyCode == Keys.N) _party.OnKey(e.KeyCode, _link);
             if (e.KeyCode == _statusKey)

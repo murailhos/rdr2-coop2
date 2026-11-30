@@ -86,7 +86,7 @@ namespace RDR2Coop.Net
         Speech = 17,     // a slice of the host's speakers while someone in her mission is talking
     }
 
-    public enum PartyKind : byte { Invite = 1, Accept = 2, Decline = 3, Members = 4, End = 5, Revive = 6, Reward = 7, AtObjective = 8 }
+    public enum PartyKind : byte { Invite = 1, Accept = 2, Decline = 3, Members = 4, End = 5, Revive = 6, Reward = 7, AtObjective = 8, Ready = 9 }
 
     public struct PartyMsg
     {

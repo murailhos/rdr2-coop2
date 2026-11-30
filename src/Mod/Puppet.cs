@@ -203,10 +203,58 @@ namespace RDR2Coop.Mod
             if (_horse != 0) ENTITY.SET_ENTITY_VISIBLE(_horse, on);
         }
 
+        // Inside the gap the party leaves beside the host, this stand-in does not shove the player or their horse.
+        // Not on a hold: that tick takes no new native. Once set, it stays, so a hold does not turn the shove back on.
+        void KeepApart(PlayerState s)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            int me = PLAYER.PLAYER_PED_ID();
+            if (me == 0) return;
+            var mine = CoopScript.ToNet(Peds.Position(me));
+            var stand = CoopScript.ToNet(Position);
+            bool near = PossePlay.SharesGround(mine, s.Position) || PossePlay.SharesGround(mine, stand);
+            if (s.Mounted) near = near || PossePlay.SharesGround(mine, s.MountPosition);
+            int mount = PED.GET_MOUNT(me);
+            var horseAt = default(Vec3);
+            if (mount != 0)
+            {
+                horseAt = CoopScript.ToNet(Peds.Position(mount));
+                near = near || PossePlay.SharesGround(horseAt, s.Position) || PossePlay.SharesGround(horseAt, stand);
+                if (s.Mounted) near = near || PossePlay.SharesGround(horseAt, s.MountPosition);
+            }
+            if (_horse != 0)
+            {
+                var theirs = CoopScript.ToNet(Peds.Position(_horse));
+                near = near || PossePlay.SharesGround(mine, theirs);
+                if (mount != 0) near = near || PossePlay.SharesGround(horseAt, theirs);
+            }
+            if (!near) return;
+            ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(_ped, me, false);
+            ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(me, _ped, false);
+            if (mount != 0)
+            {
+                ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(_ped, mount, false);
+                ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(mount, _ped, false);
+                if (_horse != 0)
+                {
+                    ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(_horse, mount, false);
+                    ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(mount, _horse, false);
+                }
+            }
+            if (_horse != 0)
+            {
+                ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(_horse, me, false);
+                ENTITY.SET_ENTITY_NO_COLLISION_ENTITY(me, _horse, false);
+            }
+        }
+
         // vehicle: the local vehicle (real or copy) they sit in, 0 = none.
         public void Follow(PlayerState s, long now, int vehicle)
         {
             if (!Exists || Cutscenes.Scripted.Contains(_ped) || (_horse != 0 && Cutscenes.Scripted.Contains(_horse))) return;   // the scene bound this ped, or the gameplay horse; Horse_01 alone does not delete it
+            KeepApart(s);
             if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
                 MissionMark(MissionProbe.StoryMission);
             if (now - _drunkMs > 500 && s.Drunk != _drunkByte)
