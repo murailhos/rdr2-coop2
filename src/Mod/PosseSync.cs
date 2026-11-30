@@ -21,7 +21,7 @@ namespace RDR2Coop.Mod
         bool _tracking;
         int _startMs, _startCash, _startHonor, _startKills, _startHeads;
         int _seq, _musicSeq = -1, _endAt, _decideAt, _snapAt, _sendFailAt;
-        bool _gapFail;
+        bool _gapFail, _partnerUp, _missionHeld;
         string _sent, _playing;
         long _musicMs = -MusicEveryMs, _sentMs = -MusicAgainMs, _sayMs = -SayGapMs;
         Vec3? _last;
@@ -76,8 +76,9 @@ namespace RDR2Coop.Mod
         static readonly Color Gold = Color.FromArgb(240, 229, 184, 75);
         static readonly Color Paper = Color.FromArgb(235, 242, 242, 242);
 
-        public void Tick(ServerLink link, int myPed, IDictionary<byte, Puppet> puppets, SpeechTap speech, long now)
+        public void Tick(ServerLink link, int myPed, IDictionary<byte, Puppet> puppets, SpeechTap speech, long now, bool partnerUp)
         {
+            _partnerUp = partnerUp;
             if (link.IAmHost && _recapAgain != 0 && unchecked(Environment.TickCount - _recapAgain) >= 0)
             {
                 _recapAgain = 0;
@@ -151,8 +152,12 @@ namespace RDR2Coop.Mod
                     if (_sendFailAt != 0 && unchecked(Environment.TickCount - _sendFailAt) >= 0)
                     {
                         _sendFailAt = 0;
-                        SendFail(link, myPed, _gapFail);
-                        _gapFail = false;
+                        if (HoldForRevive(_gapFail)) _gapFail = false;
+                        else
+                        {
+                            SendFail(link, myPed, _gapFail);
+                            _gapFail = false;
+                        }
                     }
                 }
                 else if (_tracking)
@@ -175,11 +180,16 @@ namespace RDR2Coop.Mod
                         int ped = myPed != 0 ? myPed : Game.Player.Character.Handle;
                         bool dead = ped != 0 && ENTITY.IS_ENTITY_DEAD(ped);
                         bool failCam = CAM.IS_DEATH_FAIL_CAMERA_RUNNING();
-                        _decideAt = 0;
-                        _endAt = 0;
-                        if (PossePlay.Ended(elapsed, false, dead, failCam) == true) Finish(link);
+                        if (PossePlay.Ended(elapsed, false, dead, failCam) == true) { _decideAt = 0; _endAt = 0; Finish(link); }
+                        else if (HoldForRevive(dead || failCam))
+                        {
+                            _endAt = Environment.TickCount;
+                            _decideAt = _endAt + PossePlay.EndDecideMs;
+                        }
                         else
                         {
+                            _decideAt = 0;
+                            _endAt = 0;
                             _failHeld = true;
                             SendFail(link, myPed, true);
                         }
@@ -1042,10 +1052,27 @@ namespace RDR2Coop.Mod
             if (_last.HasValue && PossePlay.IsReload(Vec3.Distance(_last.Value, here)) && unchecked(Environment.TickCount - _snapAt) >= 0)
             {
                 _sendFailAt = 0;
-                SendFail(link, ped, _gapFail || ENTITY.IS_ENTITY_DEAD(ped));
-                _gapFail = false;
+                bool deadNow = ENTITY.IS_ENTITY_DEAD(ped);
+                if (HoldForRevive(_gapFail || deadNow)) _gapFail = false;
+                else
+                {
+                    SendFail(link, ped, _gapFail || deadNow);
+                    _gapFail = false;
+                }
             }
             _last = here;
+        }
+
+        // One player down, with someone still up, is a revive. It does not fail her mission.
+        bool HoldForRevive(bool wouldFail)
+        {
+            if (!PartyDown.KeepMission(wouldFail, _partnerUp)) { _missionHeld = false; return false; }
+            if (!_missionHeld)
+            {
+                _missionHeld = true;
+                CoopScript.Log("down: a partner is still up; her mission stays");
+            }
+            return true;
         }
 
         void SendFail(ServerLink link, int ped, bool failed)

@@ -3492,6 +3492,9 @@ static class NetTests
         Check(!PartyDown.AllDown(new bool[0]), "alone: nobody to wait for, so not 'all down' (the down state is off anyway)");
         Check(!PartyDown.AllDown(new[] { true, false }), "one partner still up");
         Check(PartyDown.AllDown(new[] { true }) && PartyDown.AllDown(new[] { true, true, true }), "everyone down");
+        Check(PartyDown.KeepMission(true, true), "one player down, someone still up: her mission stays");
+        Check(!PartyDown.KeepMission(true, false), "everyone down: the mission can fail");
+        Check(!PartyDown.KeepMission(false, true), "nobody down: a real ending is not held for a revive");
     }
 
     static void LogsInstallIds()

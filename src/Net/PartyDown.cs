@@ -13,5 +13,8 @@ namespace RDR2Coop.Net
             var l = othersDown.ToList();
             return l.Count > 0 && l.All(d => d);
         }
+
+        /// <summary>One player is down or dead and someone else is still up: her mission stays. Everyone down, or a fail with nobody up, can end it.</summary>
+        public static bool KeepMission(bool wouldFail, bool partnerUp) => wouldFail && partnerUp;
     }
 }

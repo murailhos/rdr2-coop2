@@ -160,6 +160,13 @@ namespace RDR2Coop.Mod
 
         public void OnRosterLeft(byte id) { _guests.Remove(id); _outgoing.Remove(id); _transfers.Remove(id); }
 
+        // A guest who dropped and came back. Diffs resume from the world already sent. No new read, no save, no mission change.
+        public void OnRosterBack(byte id)
+        {
+            if (id == 0) return;
+            _guests.Add(id);
+        }
+
         // ---- guest ---------------------------------------------------------------------------------------------
 
         void GuardTick(long now)
@@ -188,7 +195,11 @@ namespace RDR2Coop.Mod
             if (_outSinceMs >= 0)
             {
                 _outSinceMs = -1;
-                if (InHostStory && link.HostId == _host) { Reask(link, "back in the host's session"); return; }   // whatever changed meanwhile, in one catch-up
+                if (InHostStory && link.HostId == _host)
+                {
+                    CoopScript.Log("rejoin: back with her; her mission and the save stay");
+                    return;   // still in her story: do not take the world again, and do not write a save
+                }
             }
             if (InHostStory && link.HostId != _host) { BeginLeave("the host changed"); return; }
             if (!want)

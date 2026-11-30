@@ -659,6 +659,7 @@ namespace RDR2Coop.Mod
             StartTrace();
             Trace("roster");
             var ids = new HashSet<byte>(_link.Roster.Select(e => e.Id));
+            var before = new HashSet<byte>(_remotes.Keys);
             bool left = false;
             foreach (var id in _remotes.Keys.Where(id => !ids.Contains(id)).ToList())
             {
@@ -686,8 +687,18 @@ namespace RDR2Coop.Mod
             {
                 _assist.Resend();   // the list they had, including a mission's yellow objectives
                 _posse.ResendOpen(_link);
-                if (left && MissionProbe.StoryMission)
-                    Log("rejoin: a guest left; her mission and the save stay");
+                bool arrived = false;
+                foreach (byte id in ids)
+                {
+                    if (id == _link.MyId || before.Contains(id)) continue;
+                    arrived = true;
+                    _hostWorld?.OnRosterBack(id);   // back on the diff stream; no world swap and no save
+                }
+                if (MissionProbe.StoryMission)
+                {
+                    if (arrived) Log("rejoin: a guest is back; her mission and the save stay");
+                    else if (left) Log("rejoin: a guest left; her mission and the save stay");
+                }
             }
             _partyList.Show(_clock.ElapsedMilliseconds);
             _lookSender.Resend();   // newcomers need our look
@@ -1249,7 +1260,13 @@ namespace RDR2Coop.Mod
             if (_link.IAmHost) _assist.HostTick(_link, id => _remotes.TryGetValue(id, out var x) && x.HasLast ? x.Last : (PlayerState?)null, now);
             else _assist.GuestTick(_link, _party.IsMember, hostState, now);
             if (_link.IAmHost && MissionProbe.InMissionScene) { MissionProbe.BeginQuiet(); return; }
-            _posse.Tick(_link, me.Handle, puppets, _speech, now);
+            bool partnerUp = false;
+            foreach (var kv in _remotes)
+            {
+                if (!kv.Value.HasLast) continue;
+                if ((kv.Value.Last.Flags & (StateFlags.Downed | StateFlags.Dead)) == 0) { partnerUp = true; break; }
+            }
+            _posse.Tick(_link, me.Handle, puppets, _speech, now, partnerUp);
             // Her speakers, for the whole mission. Not gated on "someone is talking":
             // that question is what closed her when Lenny spoke. Half a second after
             // the card, so it is not on the tick that used to die.
