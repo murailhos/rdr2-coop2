@@ -52,10 +52,9 @@ namespace RDR2Coop.Net
         public const float DeadRadius = 50f;
         public const float KeyRadius = 300f;
 
-        // Key NPCs (the mission's cast, cutscene parts) first, then the nearest
-        // to any of the players (the owner and everyone sharing its area),
-        // hostiles before bystanders at equal distance; a rider always brings
-        // its horse along. Returns handles.
+        // Key NPCs (the mission's cast, cutscene parts) first, then hostiles,
+        // then the nearest to any of the players (the owner and everyone
+        // sharing its area). A rider always brings its horse along. Returns handles.
         public static List<int> Pick(IEnumerable<Candidate> all, IList<Vec3> players, int cap)
         {
             var byHandle = new Dictionary<int, Candidate>();
@@ -71,7 +70,8 @@ namespace RDR2Coop.Net
             var ranked = byHandle.Values
                 .Where(c => Dist(c) <= (c.Dead ? DeadRadius : c.Key ? KeyRadius : Radius))
                 .OrderBy(c => !c.Key)
-                .ThenBy(c => Dist(c) - (c.Hostile ? 15f : 0f))
+                .ThenBy(c => !c.Hostile)
+                .ThenBy(c => Dist(c))
                 .ToList();
 
             var picked = new List<int>();
@@ -128,8 +128,8 @@ namespace RDR2Coop.Net
             return true;
         }
 
-        // The entities to show now. Something missing from the newest snapshot
-        // the moment we draw is gone.
+        // The entities to show now. One snapshot that omits an id still shows
+        // the copy from the snapshot before it. Missing from both, it is gone.
         public List<EntityState> Sample(long nowMs)
         {
             var result = new List<EntityState>();
@@ -140,6 +140,7 @@ namespace RDR2Coop.Net
             if (i < 0) return _buffer[0].Entities.Values.ToList();
 
             var a = _buffer[i];
+            var shown = new HashSet<ushort>();
             if (i == _buffer.Count - 1)
             {
                 float ahead = Math.Min(t - a.ArrivedMs, _maxExtrapolateMs) / 1000f;
@@ -148,7 +149,10 @@ namespace RDR2Coop.Net
                     var s = e;
                     if (!s.Dead) s.Position = s.Position + s.Velocity * ahead;
                     result.Add(s);
+                    shown.Add(s.Id);
                 }
+                if (i > 0) KeepOneGap(_buffer[i - 1], shown, result);
+                if (a.Entities.Count >= WorldSnapshot.MaxEntities) KeepAnimals(_buffer, i, shown, result);
                 return result;
             }
 
@@ -160,6 +164,7 @@ namespace RDR2Coop.Net
                     || ea.MountId != eb.MountId)
                 {
                     result.Add(eb);
+                    shown.Add(eb.Id);
                     continue;
                 }
                 var s = eb;
@@ -167,8 +172,33 @@ namespace RDR2Coop.Net
                 s.Velocity = Vec3.Lerp(ea.Velocity, eb.Velocity, f);
                 s.Heading = Interpolator.LerpAngle(ea.Heading, eb.Heading, f);
                 result.Add(s);
+                shown.Add(s.Id);
             }
+            KeepOneGap(a, shown, result);
+            if (b.Entities.Count >= WorldSnapshot.MaxEntities) KeepAnimals(_buffer, i + 1, shown, result);
             return result;
+        }
+
+        // The newest snapshot's entity, with the position the owner sent.
+        public bool TryRaw(ushort id, out EntityState state)
+        {
+            state = default;
+            if (_buffer.Count == 0) return false;
+            return _buffer[_buffer.Count - 1].Entities.TryGetValue(id, out state);
+        }
+
+        static void KeepOneGap(Entry older, HashSet<ushort> shown, List<EntityState> result)
+        {
+            foreach (var e in older.Entities.Values)
+                if (!shown.Contains(e.Id)) result.Add(e);
+        }
+
+        // A full snapshot omitted an animal the guest has not drawn. It stays until a later snapshot has room and leaves it out.
+        static void KeepAnimals(List<Entry> buffer, int newest, HashSet<ushort> shown, List<EntityState> result)
+        {
+            for (int j = newest - 1; j >= 0 && j >= newest - 8; j--)
+                foreach (var e in buffer[j].Entities.Values)
+                    if ((e.Flags & EntityFlags.Animal) != 0 && shown.Add(e.Id)) result.Add(e);
         }
 
         // Trains: the latest snapshot as is (the copy is driven by speed, and

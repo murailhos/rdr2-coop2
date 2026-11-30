@@ -22,9 +22,9 @@ namespace RDR2Coop.Mod
         const int BringBackForMs = 5000;  // a death we can't undo in this long is let through (never stuck dead)
 
         public bool IsDown { get; private set; }
-        long _calmSince = -1, _lastRagdoll, _lastSay, _deadSince = -1, _clearScreenUntil = -1, _downSince = -1;
+        long _calmSince = -1, _lastRagdoll, _lastSay, _deadSince = -1, _clearScreenUntil = -1, _downSince = -1, _bleedHold = -1;
         const int ClearScreenMs = 30000;   // after bringing us back from the game's death: its respawn screen is lifted for this long
-        bool _wasDead, _returnAfterDeath, _held, _guarding, _clearLogged, _bledOut, _letGo, _gaveUp;
+        bool _wasDead, _returnAfterDeath, _held, _guarding, _clearLogged, _bledOut, _letGo, _gaveUp, _guestDeathNoted;
 
         static Ped Me => Game.Player.Character;
         static int Health => ENTITY.GET_ENTITY_HEALTH(Me.Handle);
@@ -62,7 +62,8 @@ namespace RDR2Coop.Mod
             ENTITY.SET_ENTITY_HEALTH(me.Handle, MaxHealth / 2, 0);
             PLAYER.SET_PLAYER_CONTROL(Game.Player.Handle, true, 0, false);
             TASK.CLEAR_PED_TASKS(me.Handle, false, false);
-            RDR2.UI.Screen.DisplaySubtitle("Co-op: " + why);
+            CoopScript.Log("down: pause, map and minimap are back");
+            CoopScript.Say("Co-op: " + why);
             CoopScript.Log("up: " + why);
         }
 
@@ -73,17 +74,22 @@ namespace RDR2Coop.Mod
         {
             var me = Me;
             bool canRevive = partners > 0 && !allOthersDown && !_bledOut;
-            Guard(canRevive && !_letGo && !_gaveUp);   // once given up on a death, the hold stays off until we're alive: switched back on every tick it held the game's respawn forever (players stuck dead, 31 Oct)
+            Guard(me.IsDead && canRevive && !_letGo && !_gaveUp);   // only while dead: once up, Esc, the map and the minimap work again
 
             if (me.IsDead)
             {
+                if (following && !_guestDeathNoted)
+                {
+                    _guestDeathNoted = true;
+                    CoopScript.Log("down: our death stays on this game; her mission is not failed for it");
+                }
                 if (_deadSince < 0) _deadSince = now;
                 if (canRevive && !_gaveUp && now - _deadSince < BringBackForMs) { BringBack(me, now); return; }
                 if (canRevive && !_gaveUp) { _gaveUp = true; Guard(false); CoopScript.Log("down: couldn't bring us back from the game's death in 5 s: its respawn goes ahead"); }
                 _wasDead = true;
                 return;
             }
-            _deadSince = -1; _gaveUp = false;
+            _deadSince = -1; _gaveUp = false; _guestDeathNoted = false;
             if (_wasDead) { _wasDead = false; _bledOut = false; _returnAfterDeath = following; _calmSince = -1; }
             if (now < _clearScreenUntil) ClearDeathScreen();
             if (_letGo && !IsDown) _letGo = false;   // up again: the hold back (the next death waits for a revive again)
@@ -99,7 +105,7 @@ namespace RDR2Coop.Mod
                     {
                         _returnAfterDeath = false;
                         ENTITY.SET_ENTITY_COORDS(me.Handle, Beside(ownerPos.Value), false, false, false, false);
-                        RDR2.UI.Screen.DisplaySubtitle($"Co-op: back with {ownerName}");
+                        CoopScript.Say($"Co-op: back with {ownerName}");
                     }
                 }
                 return;
@@ -107,7 +113,13 @@ namespace RDR2Coop.Mod
 
             if (partners == 0) { GetUp(null, "your partners have left"); return; }
             if (_downSince < 0) _downSince = now;
-            bool bleedOut = now - _downSince > BleedOutMs;
+            // A cutscene pauses the bleed-out. Lawmen shooting the body do not
+            // move _downSince, so the 3 minutes stays. Ending the scene does
+            // not get us up: the calm timer starts again below.
+            bool scene = hold || Cutscenes.Playing || MissionProbe.InMissionScene;
+            if (scene) { if (_bleedHold < 0) _bleedHold = now; }
+            else if (_bleedHold >= 0) { _downSince += now - _bleedHold; _bleedHold = -1; }
+            bool bleedOut = !scene && now - _downSince > BleedOutMs;
             if (allOthersDown || bleedOut)
             {
                 // Everyone's down, or nobody came: the game's own death (a story mission fails; the game respawns us).
@@ -144,7 +156,7 @@ namespace RDR2Coop.Mod
             if (now - _lastSay > 4000)
             {
                 _lastSay = now;
-                RDR2.UI.Screen.DisplaySubtitle($"Co-op: you're down - a partner can revive you, or you'll get up when the fight's over (you bleed out in {(BleedOutMs - (now - _downSince)) / 1000} s)");
+                CoopScript.Say($"Co-op: you're down - a partner can revive you, or you'll get up when the fight's over (you bleed out in {(BleedOutMs - (now - _downSince)) / 1000} s)");
             }
         }
 
@@ -165,8 +177,7 @@ namespace RDR2Coop.Mod
             uint cause = PED.GET_PED_CAUSE_OF_DEATH(me.Handle);
             PED.RESURRECT_PED(me.Handle);
             if (me.IsDead) return;   // not yet: tried again next tick (BringBackForMs)
-            if (CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) CAM.DO_SCREEN_FADE_IN(500);
-            GRAPHICS.ANIMPOSTFX_STOP_ALL();   // the death screen's colour effect
+            GRAPHICS.ANIMPOSTFX_STOP_ALL();   // the death screen's colour effect. The fade waits until the cutscene flag and the death cam are both clear.
             _clearScreenUntil = now + ClearScreenMs; _clearLogged = false;
             // The death the game is holding back stays pending while held: Esc, the map and the minimap stayed dead and
             // lawmen came but wouldn't fight, until the hold was let go (30 Oct; letting go for 0.5 s wasn't enough).
@@ -182,6 +193,10 @@ namespace RDR2Coop.Mod
         // (a tester's host, 28 Oct). We're alive: no respawn screen.
         void ClearDeathScreen()
         {
+            // Up, death cam off, and the cutscene flag clear. Not while that flag is still true.
+            if (Cutscenes.Playing || MissionProbe.InMissionScene || Me == null || Me.IsDead) return;
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet;
+            if (!hold && CAM.IS_DEATH_FAIL_CAMERA_RUNNING()) return;
             bool loading = DLC.GET_IS_LOADING_SCREEN_ACTIVE(), spinner = HUD.BUSYSPINNER_IS_ON();
             if (!loading && !spinner && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT()) return;
             if (loading) SCRIPTS.SHUTDOWN_LOADING_SCREEN();

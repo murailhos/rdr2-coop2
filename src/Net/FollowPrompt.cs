@@ -16,14 +16,16 @@ namespace RDR2Coop.Net
         /// <summary>Seconds left on the question, for the subtitle.</summary>
         public int SecondsLeft(long now) => (int)((AskMs - (now - _askedAt) + 999) / 1000);
 
-        /// <summary>Each tick while a move is wanted: true when it's time to go. Not wanted: the question is dropped.</summary>
-        public bool Tick(bool wanted, long now)
+        /// <summary>Each tick while a move is wanted: true when it's time to go. Not wanted: the question is dropped.
+        /// autoGo false: the timer runs out as a stay. Her mission is not restarted to fetch someone.</summary>
+        public bool Tick(bool wanted, long now, bool autoGo = true)
         {
             if (!wanted) { _askedAt = -1; return false; }
             if (Staying(now)) return false;
             if (_askedAt < 0) { _askedAt = now; return false; }
             if (now - _askedAt < AskMs) return false;
             _askedAt = -1;
+            if (!autoGo) { _stayUntil = now + StayMs; return false; }
             return true;
         }
 

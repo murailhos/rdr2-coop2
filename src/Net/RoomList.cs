@@ -23,6 +23,7 @@ namespace RDR2Coop.Net
         [DataMember(Name = "players")] public int Players;
         [DataMember(Name = "max")] public int Max;
         [DataMember(Name = "version")] public int Version;
+        [DataMember(Name = "seen")] public long Seen;   // unix seconds of the list's last heartbeat, 0 when the list doesn't send one
         public bool Lan;
         public bool HostHere;   // the browser's "host your own game" row, not a server
         public bool Party;      // the browser's mission party row (host only)
@@ -65,6 +66,19 @@ namespace RDR2Coop.Net
             return rooms.Where(r => r.HostHere || r.Party || r.Update || r.Extra >= 0 || (r.Name ?? "").IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
         }
 
+        // Menu rows stay put. An empty search puts the last joined room first, then
+        // same-network rooms, then public ones.
+        public static List<Room> Order(List<Room> rooms, string lastJoined)
+        {
+            int Rank(Room r)
+            {
+                if (r.HostHere || r.Party || r.Update || r.Extra >= 0) return 0;
+                if (!string.IsNullOrEmpty(lastJoined) && string.Equals((r.Name ?? "").Trim(), lastJoined.Trim(), StringComparison.OrdinalIgnoreCase)) return 1;
+                return r.Lan ? 2 : 3;
+            }
+            return rooms.Select((r, i) => (r, i)).OrderBy(x => Rank(x.r)).ThenBy(x => Rank(x.r) == 0 ? x.i : 0).ThenBy(x => x.r.Name ?? "", StringComparer.OrdinalIgnoreCase).Select(x => x.r).ToList();
+        }
+
         // Server= in the ini holding a room's name instead of an address (players type the name they see in the
         // browser): the room called exactly that, any case, else the only one whose name contains it; null otherwise.
         public static Room FindByName(IEnumerable<Room> rooms, string name)
@@ -79,6 +93,21 @@ namespace RDR2Coop.Net
         }
 
         // What was typed into the search: no game formatting codes or control characters, trimmed, capped.
+        public static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        static bool Menu(Room r) => r != null && (r.HostHere || r.Party || r.Update || r.Extra >= 0);
+
+        // Four players is the room cap. A listed max below that counts too.
+        public static bool Full(Room r) => r != null && !Menu(r) && (r.Players >= 4 || (r.Max > 0 && r.Players >= r.Max));
+
+        // An empty listing that just checked in has nobody to join.
+        public static bool FreshEmpty(Room r, long nowUnix) =>
+            r != null && !Menu(r) && r.Players == 0 && r.Seen > 0 && nowUnix >= r.Seen && nowUnix - r.Seen <= 120;
+
+        // No heartbeat for two minutes: it is no longer a room.
+        public static bool HeartbeatGone(Room r, long nowUnix) =>
+            r != null && !Menu(r) && r.Seen > 0 && nowUnix - r.Seen > 120;
+
         public static string CleanSearch(string text, int max)
         {
             var t = new string((text ?? "").Where(c => c != '~' && !char.IsControl(c)).ToArray()).Trim();

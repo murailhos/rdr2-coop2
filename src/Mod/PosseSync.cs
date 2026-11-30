@@ -20,13 +20,15 @@ namespace RDR2Coop.Mod
         string _mission;
         bool _tracking;
         int _startMs, _startCash, _startHonor, _startKills, _startHeads;
-        int _seq, _musicSeq = -1, _endAt, _snapAt, _sendFailAt;
+        int _seq, _musicSeq = -1, _endAt, _decideAt, _snapAt, _sendFailAt;
         bool _gapFail;
         string _sent, _playing;
         long _musicMs = -MusicEveryMs, _sentMs = -MusicAgainMs, _sayMs = -SayGapMs;
         Vec3? _last;
         PossePlay.Recap _card;
         int _cardUntil;
+        string _recapLine;
+        int _recapAgain;
         PossePlay.Fail _fail;
         int _failUntil;
         bool _failPending, _failHeld, _waitHost;
@@ -45,9 +47,13 @@ namespace RDR2Coop.Mod
         int _captionUntil, _capSend;
         uint _capMiss;
         readonly PossePlay.Reel _lines = new PossePlay.Reel();
-        int _dlgGen, _dlgSeq, _dlgCp = int.MinValue;
+        bool _cueQueued, _lineLocal;
+        int _cueAt;
+        PossePlay.Dlg _cue;
+        readonly HashSet<uint> _gaveUp = new HashSet<uint>();
+        int _dlgEpoch, _dlgGen, _dlgSeq, _dlgCp = int.MinValue, _dlgStart, _dlgResend, _dlgIndex = -1, _dlgChoices;
         uint _spokenId, _dlgHash;
-        string _dlgMission = "";
+        string _dlgMission = "", _dlgRoot = "", _dlgSpeaker = "", _dlgText = "", _lineKey = "";
         bool _dlgOpen;
         string _textMission;
         bool _capAsked, _rideLogged;
@@ -56,6 +62,9 @@ namespace RDR2Coop.Mod
         // True for the first moments after her mission card arms. That tick closed her.
         public bool FreshMission(int ms) => _tracking && unchecked(Environment.TickCount - _startMs) < ms;
         public bool WaitingOnFail => _waitHost || _failHeld;
+        // True once the stop is settled. The four-second wait keeps the speech tap up.
+        public bool ReleaseTap => _decideAt == 0 && _endAt == 0;
+        public static bool CompleteCard { get; private set; }
 
         [DllImport("kernel32.dll")]
         static extern IntPtr GetCurrentProcess();
@@ -68,7 +77,14 @@ namespace RDR2Coop.Mod
 
         public void Tick(ServerLink link, int myPed, IDictionary<byte, Puppet> puppets, SpeechTap speech, long now)
         {
+            if (link.IAmHost && _recapAgain != 0 && unchecked(Environment.TickCount - _recapAgain) >= 0)
+            {
+                _recapAgain = 0;
+                if (!string.IsNullOrEmpty(_recapLine))
+                    link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, _recapLine);
+            }
             bool quiet = MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling;
+            if (!link.IAmHost) DrainCue(link, puppets, speech);
             string running = MissionProbe.RunningName;
             if (link.IAmHost)
             {
@@ -88,6 +104,7 @@ namespace RDR2Coop.Mod
                     if (_endAt != 0)
                     {
                         _endAt = 0;
+                        _decideAt = 0;
                         _gapFail = true;
                         _sendFailAt = Environment.TickCount + 1000;   // a teleport in this second is the checkpoint
                         CoopScript.Log("mission reloaded: " + running + " is back, not the end");
@@ -141,12 +158,30 @@ namespace RDR2Coop.Mod
                 {
                     Heard = false;
                     _last = null;
-                    // The script stopping is the fail screen, not the ending. It stays
-                    // gone while she chooses retry or restart, which is longer than a reload.
-                    if (!_failHeld)
+                    // The stop frame is not the card and not the fail. A script that
+                    // comes back is a checkpoint. One that stays gone, with her alive
+                    // and the fail camera off, is the shared complete card.
+                    if (_decideAt == 0)
                     {
-                        _failHeld = true;
-                        SendFail(link, myPed, true);
+                        _decideAt = Environment.TickCount + PossePlay.EndDecideMs;
+                        if (_endAt == 0) _endAt = Environment.TickCount;
+                        CoopScript.Log("mission script stopped: waiting to see if it reloads");
+                    }
+                    bool settling = MissionProbe.HostQuiet || MissionProbe.RestartHold || MissionProbe.InMissionScene;
+                    int elapsed = _endAt == 0 ? 0 : unchecked(Environment.TickCount - _endAt);
+                    if (!settling && elapsed >= PossePlay.EndDecideMs && !_failHeld)
+                    {
+                        int ped = myPed != 0 ? myPed : Game.Player.Character.Handle;
+                        bool dead = ped != 0 && ENTITY.IS_ENTITY_DEAD(ped);
+                        bool failCam = CAM.IS_DEATH_FAIL_CAMERA_RUNNING();
+                        _decideAt = 0;
+                        _endAt = 0;
+                        if (PossePlay.Ended(elapsed, false, dead, failCam) == true) Finish(link);
+                        else
+                        {
+                            _failHeld = true;
+                            SendFail(link, myPed, true);
+                        }
                     }
                 }
             }
@@ -158,16 +193,31 @@ namespace RDR2Coop.Mod
                 for (int i = 0; i < _due.Count; i++)
                 {
                     Puppet puppet;
-                    if (puppets != null && puppets.TryGetValue(_due[i].who, out puppet) && puppet.Exists) Play(puppet.Handle, _due[i].which);
+                    if (puppets != null && puppets.TryGetValue(_due[i].who, out puppet) && puppet.Exists
+                        && (link.IAmHost || SpeechTap.AudioLive)) Play(puppet.Handle, _due[i].which);
                 }
                 _due.Clear();
             }
-            if (_waitHost || (!quiet && _failUntil != 0 && unchecked(Environment.TickCount - _failUntil) < 0)) DrawFail();
-            else if (_failUntil != 0 && unchecked(Environment.TickCount - _failUntil) >= 0) _failUntil = 0;
-            if (!quiet && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0) DrawCard();
-            else if (_cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) >= 0) _cardUntil = 0;
-            if (!link.IAmHost && _lines.Visible(Environment.TickCount)) DrawSpoken(_lines.Speaker, _lines.Text);
-            else if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link)) DrawCaption();
+            bool cinematic = Cutscenes.Playing || MissionProbe.InMissionScene;
+            bool failing = _waitHost || (!quiet && _failUntil != 0 && unchecked(Environment.TickCount - _failUntil) < 0);
+            if (!cinematic && failing) DrawFail();
+            else if (!cinematic && _failUntil != 0 && unchecked(Environment.TickCount - _failUntil) >= 0) _failUntil = 0;
+            if (cinematic && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) >= 0)
+                _cardUntil = Environment.TickCount + PossePlay.ShowMs;
+            if (failing) _cardUntil = 0;
+            else if (!quiet && !cinematic && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0) DrawCard();
+            else if (!cinematic && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) >= 0) _cardUntil = 0;
+            CompleteCard = !failing && !quiet && !cinematic && _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0;
+            if (CompleteCard) MissionAssist.CompleteBand(true);
+            else MissionAssist.CompleteBand(false);
+            if (!link.IAmHost && _lines.Visible(Environment.TickCount))
+            {
+                if (!_lineLocal && SpeechTap.AudioLive) DrawSpoken(_lines.Speaker, _lines.Text);
+            }
+            else if (!quiet && _captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) < 0 && ShowCaption(link))
+            {
+                if (link.IAmHost || SpeechTap.AudioLive) DrawCaption();
+            }
             else if (_captionUntil != 0 && unchecked(Environment.TickCount - _captionUntil) >= 0) { _caption = null; _captionUntil = 0; }
         }
 
@@ -212,6 +262,7 @@ namespace RDR2Coop.Mod
                     return;
                 }
                 _fail = fail;
+                _cardUntil = 0;
                 if (fail.Failed)
                 {
                     _waitHost = true;
@@ -231,7 +282,19 @@ namespace RDR2Coop.Mod
             {
                 if (link.IAmHost || from != link.HostId) return;
                 if (_lines.Offer(spoken, Environment.TickCount) && !spoken.Advance && !spoken.End)
+                {
+                    if (spoken.Epoch > 0)
+                        CoopScript.Log("conversation: e" + spoken.Epoch + " g" + spoken.Generation + " s" + spoken.Seq
+                            + " " + (string.IsNullOrEmpty(spoken.Root) ? "-" : spoken.Root) + " #" + spoken.LineIndex);
                     CoopScript.Log("her line: " + (string.IsNullOrEmpty(spoken.Speaker) ? "" : spoken.Speaker + " ") + spoken.Text);
+                    if (!string.IsNullOrEmpty(spoken.Text))
+                    {
+                        _cue = spoken;
+                        _cueQueued = true;
+                        _cueAt = Environment.TickCount;
+                        _lineLocal = false;
+                    }
+                }
                 else if (spoken.End && _lines.Seq == spoken.Seq)
                     CoopScript.Log("her line ended");
                 return;
@@ -272,12 +335,15 @@ namespace RDR2Coop.Mod
             _sent = null;
             _playing = null;
             _cardUntil = 0;
+            _recapAgain = 0;
+            _recapLine = null;
             _failUntil = 0;
             _failPending = false;
             _failHeld = false;
             _waitHost = false;
             _musicSeq = -1;
             _endAt = 0;
+            _decideAt = 0;
             _sendFailAt = 0;
             _gapFail = false;
             _last = null;
@@ -295,12 +361,21 @@ namespace RDR2Coop.Mod
             _rideLogged = false;
             Heard = false;
             _lines.Clear();
+            _cueQueued = false;
+            _lineLocal = false;
             _dlgOpen = false;
             _dlgHash = 0;
             _dlgSeq = 0;
+            _dlgEpoch = 0;
             _dlgGen = 0;
             _dlgCp = int.MinValue;
+            _dlgIndex = -1;
+            _dlgChoices = 0;
             _dlgMission = "";
+            _dlgRoot = "";
+            _dlgSpeaker = "";
+            _dlgText = "";
+            _lineKey = "";
         }
 
         // Arthur, or Lenny (and the other named riders) while a line is actually
@@ -356,6 +431,15 @@ namespace RDR2Coop.Mod
             NoteEpoch(link);
             if (!live && _dlgOpen) EndDlg(link);
             else if (cap != null) SendDlg(link, cap);
+            else if (_dlgOpen) SendOpen(link, false);
+        }
+
+        // A guest who joins mid-line gets the open conversation. Same sequence, so a
+        // guest who already has it does not play it again.
+        public void ResendOpen(ServerLink link)
+        {
+            if (link == null || !link.IAmHost) return;
+            SendOpen(link, true);
         }
 
         // A checkpoint moving on, or another mission, retires the line she was on.
@@ -366,11 +450,16 @@ namespace RDR2Coop.Mod
             int cp = MissionProbe.Checkpoint;
             if (mission == _dlgMission && cp == _dlgCp) return;
             if (_dlgOpen) EndDlg(link);
+            if (mission != _dlgMission) _dlgEpoch++;
+            if (_dlgEpoch < 1) _dlgEpoch = 1;
             _dlgMission = mission;
             _dlgCp = cp;
             _dlgGen++;
             _dlgSeq = 0;
             _dlgHash = 0;
+            _dlgRoot = "";
+            _dlgIndex = -1;
+            _dlgText = "";
             string moved = PossePlay.DlgGen(mission, _dlgGen);
             if (moved != null && link != null)
                 link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, moved);
@@ -380,7 +469,11 @@ namespace RDR2Coop.Mod
         {
             string sentence;
             if (!PossePlay.TryCaption(cap, out sentence) || _spokenId == 0) return;
-            if (_spokenId == _dlgHash) return;
+            if (_spokenId == _dlgHash)
+            {
+                if (_dlgOpen) SendOpen(link, false);
+                return;
+            }
             string speaker = "";
             int colon = sentence.IndexOf(':');
             if (colon > 0 && colon < 24)
@@ -388,13 +481,45 @@ namespace RDR2Coop.Mod
                 speaker = sentence.Substring(0, colon).Trim();
                 sentence = sentence.Substring(colon + 1).Trim();
             }
+            string root;
+            int index;
+            if (!PossePlay.SplitLine(_lineKey, out root, out index)) { root = ""; index = -1; }
+            if (_dlgOpen) EndDlg(link);
             _dlgSeq++;
-            string wire = PossePlay.DlgBegin(_dlgMission, _dlgGen, _dlgSeq, 0, _spokenId, speaker, sentence);
-            if (wire == null) { _dlgSeq--; return; }
+            _dlgStart = Environment.TickCount;
+            _dlgRoot = root ?? "";
+            _dlgIndex = index;
+            _dlgChoices = 0;
+            _dlgSpeaker = speaker;
+            _dlgText = sentence;
             _dlgHash = _spokenId;
             _dlgOpen = true;
+            if (!SendOpen(link, true))
+            {
+                _dlgOpen = false;
+                _dlgHash = 0;
+                _dlgText = "";
+                _dlgSeq--;
+            }
+        }
+
+        // The same sequence again, with the age filled in. A guest who already
+        // showed it keeps that copy. A guest who missed it still has one conversation.
+        bool SendOpen(ServerLink link, bool force)
+        {
+            if (!_dlgOpen || link == null || string.IsNullOrEmpty(_dlgText) || _dlgHash == 0) return false;
+            int now = Environment.TickCount;
+            if (!force && unchecked(now - _dlgResend) < 0) return true;
+            int age = unchecked(now - _dlgStart);
+            if (age < 0) age = 0;
+            if (age > PossePlay.Reel.MaxMs) { EndDlg(link); return false; }
+            int epoch = _dlgEpoch < 1 ? 1 : _dlgEpoch;
+            string wire = PossePlay.DlgEvent(_dlgMission, epoch, _dlgGen < 1 ? 1 : _dlgGen, _dlgSeq, _dlgRoot, _dlgIndex, _dlgStart, _dlgHash, _dlgSpeaker, _dlgChoices, age, _dlgText);
+            if (wire == null) return false;
+            _dlgResend = now + 2000;
             link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
-            CoopScript.Log("caption: " + wire);
+            if (force) CoopScript.Log(age == 0 ? "conversation: " + wire : "conversation: still open, sent again");
+            return true;
         }
 
         void EndDlg(ServerLink link)
@@ -402,7 +527,8 @@ namespace RDR2Coop.Mod
             if (!_dlgOpen) return;
             string wire = PossePlay.DlgEnd(_dlgMission, _dlgGen, _dlgSeq);
             _dlgOpen = false;
-            _dlgHash = 0;
+            _dlgText = "";
+            _dlgResend = 0;
             if (wire != null && link != null) link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
         }
 
@@ -548,7 +674,8 @@ namespace RDR2Coop.Mod
             string text = Words(raw) ?? Words(alt);
             if (text == null && raw != 0) text = WordsAgain((uint)raw);
             if (text == null && alt != 0) text = WordsAgain((uint)alt);
-            string resolved = text != null && PossePlay.IsLabelKey(text) ? ResolveLabel(text) : null;
+            _lineKey = text != null && PossePlay.IsLabelKey(text) ? text : "";
+            string resolved = _lineKey.Length > 0 ? ResolveLabel(text) : null;
             text = PossePlay.Spoken(text, resolved);
             if (text == null)
             {
@@ -730,6 +857,7 @@ namespace RDR2Coop.Mod
         // game is already showing a scripted line, so the two don't stack.
         void DrawSpoken(string speaker, string text)
         {
+            if (Cutscenes.Playing || MissionProbe.InMissionScene) return;
             try
             {
                 int me = PLAYER.PLAYER_PED_ID();
@@ -756,6 +884,7 @@ namespace RDR2Coop.Mod
 
         void Mouths(ServerLink link, IDictionary<byte, Puppet> puppets)
         {
+            if (!link.IAmHost && !SpeechTap.AudioLive) return;
             if (link.IAmHost || _lipsUntil == 0 || unchecked(Environment.TickCount - _lipsUntil) >= 0)
             {
                 if (!link.IAmHost) ClearFace();
@@ -860,6 +989,7 @@ namespace RDR2Coop.Mod
             float h = ENTITY.GET_ENTITY_HEADING(handle);
             string line = PossePlay.FailLine(failed, _mission, MissionProbe.Checkpoint, p.X, p.Y, p.Z, h);
             link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, line);
+            _cardUntil = 0;
             _fail = new PossePlay.Fail { Failed = failed, Mission = _mission, Checkpoint = MissionProbe.Checkpoint, X = p.X, Y = p.Y, Z = p.Z, Heading = h };
             _failUntil = Environment.TickCount + PossePlay.ReloadHoldMs;
             CoopScript.Log((failed ? "mission failed" : "checkpoint") + ": guests reload at " + p.X + " " + p.Y);
@@ -891,6 +1021,12 @@ namespace RDR2Coop.Mod
         void Finish(ServerLink link)
         {
             _tracking = false;
+            _failHeld = false;
+            _waitHost = false;
+            _failUntil = 0;
+            _failPending = false;
+            _decideAt = 0;
+            _endAt = 0;
             int seconds = _startMs == 0 ? 0 : Math.Max(0, (Environment.TickCount - _startMs) / 1000);
             int cents = MONEY._MONEY_GET_CASH_BALANCE() - _startCash;
             int honor = MissionProbe.GInt(HonorTag.Global) - _startHonor;
@@ -908,7 +1044,9 @@ namespace RDR2Coop.Mod
             };
             _card = card;
             _cardUntil = Environment.TickCount + PossePlay.ShowMs;
-            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.RecapLine(card));
+            _recapLine = PossePlay.RecapLine(card);
+            _recapAgain = Environment.TickCount + 5000;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, _recapLine);
             string stop = PossePlay.Music(_mission, 0, false, true);
             if (stop != null)
             {
@@ -921,7 +1059,7 @@ namespace RDR2Coop.Mod
 
         void Talk(ServerLink link, int myPed, long now)
         {
-            if (myPed == 0 || ENTITY.IS_ENTITY_DEAD(myPed)) return;
+            if (myPed == 0 || ENTITY.IS_ENTITY_DEAD(myPed) || Cutscenes.Playing || MissionProbe.InMissionScene) return;
             if (_greet == 0)
             {
                 _greet = MISC.GET_HASH_KEY("INPUT_INTERACT_LOCKON_POS");
@@ -995,33 +1133,65 @@ namespace RDR2Coop.Mod
             Ui.Text(shots, Ui.Mid(0.5f, shots, 0.18f), 0.224f, 0.18f, Gold, Ui.TitleFont);
         }
 
+        // Queued on whatever tick the line arrived, including the quiet one.
+        // Spoken only on a full tick, after the holds. Her frames stay if this game has no cue.
+        void DrainCue(ServerLink link, IDictionary<byte, Puppet> puppets, SpeechTap speech)
+        {
+            if (!_cueQueued) return;
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick || Cutscenes.Playing)
+                return;
+            _cueQueued = false;
+            if (unchecked(Environment.TickCount - _cueAt) > 8000) { _lineLocal = false; return; }
+            _lineLocal = false;
+            if (_cue.LineId == 0 || string.IsNullOrEmpty(_cue.Text) || _gaveUp.Contains(_cue.LineId)) return;
+            int ped = 0;
+            if (puppets != null && puppets.TryGetValue(link.HostId, out var hp) && hp.Exists) ped = hp.Handle;
+            if (ped == 0 || ENTITY.IS_ENTITY_DEAD(ped)) return;
+            bool ok = false;
+            try { ok = AUDIO.DOES_CONTEXT_EXIST_FOR_THIS_PED(ped, _cue.Text, false); }
+            catch (Exception) { ok = false; }
+            if (!ok)
+            {
+                if (_gaveUp.Add(_cue.LineId))
+                    CoopScript.Log("speech: line " + _cue.LineId.ToString("X8") + " uses her frames");
+                return;
+            }
+            Speak(ped, _cue.Text);
+            _lineLocal = true;
+            if (speech != null) speech.PreferLocal(5000);
+            CoopScript.Log("speech: local cue " + _cue.LineId.ToString("X8"));
+        }
+
         // Called while the rest of the tick is held. No game natives: the frame a
         // story script starts or stops is what closed both games.
         public void Hold(ServerLink link, int _)
         {
             if (link == null) return;
             if (link.IAmHost && _dlgOpen) EndDlg(link);
-            if (link.IAmHost && _tracking && MissionProbe.RunningName == null && !_failHeld)
+            if (link.IAmHost && _tracking && MissionProbe.RunningName == null && !_failHeld && _decideAt == 0)
             {
-                _failHeld = true;
-                link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, PossePlay.FailLine(true, _mission, MissionProbe.Checkpoint, 0f, 0f, 0f, 0f));
-                CoopScript.Log("mission failed: waiting for her to retry or restart");
+                _decideAt = Environment.TickCount + PossePlay.EndDecideMs;
+                if (_endAt == 0) _endAt = Environment.TickCount;
+                CoopScript.Log("mission script stopped: waiting to see if it reloads");
             }
-            if (_waitHost) DrawFail();
+            if (_waitHost && !Cutscenes.Playing && !MissionProbe.InMissionScene) DrawFail();
         }
 
         void DrawFail()
         {
+            if (Cutscenes.Playing || MissionProbe.InMissionScene) return;
             var f = _fail;
-            bool wait = _waitHost && f.Failed;
-            GRAPHICS.DRAW_RECT(0.5f, 0.20f, 0.46f, wait ? 0.145f : 0.11f, 28, 8, 6, 200, false, false);
-            GRAPHICS.DRAW_RECT(0.5f, wait ? 0.131f : 0.148f, 0.46f, 0.0025f, 196, 96, 84, 230, false, false);
-            string head = wait || f.Failed ? "MISSION FAILED" : "CHECKPOINT";
-            Ui.Text(head, Ui.Mid(0.5f, head, 0.24f), wait ? 0.142f : 0.158f, 0.24f, Color.FromArgb(235, 242, 220, 200), Ui.TitleFont);
-            string sub = wait ? "WAIT FOR THE HOST" : (string.IsNullOrEmpty(f.Mission) ? "STORY" : f.Mission);
-            Ui.Text(sub, Ui.Mid(0.5f, sub, 0.18f), wait ? 0.176f : 0.192f, 0.18f, Paper, Ui.TitleFont);
-            string row = wait ? "retry the checkpoint or restart the mission" : "RELOADING TOGETHER";
-            Ui.Text(row, Ui.Mid(0.5f, row, 0.16f), wait ? 0.206f : 0.218f, wait ? 0.16f : 0.18f, Gold, Ui.TitleFont);
+            bool fail = f.Failed;
+            GRAPHICS.DRAW_RECT(0.5f, 0.20f, 0.46f, fail ? 0.145f : 0.11f, 28, 8, 6, 200, false, false);
+            GRAPHICS.DRAW_RECT(0.5f, fail ? 0.131f : 0.148f, 0.46f, 0.0025f, 196, 96, 84, 230, false, false);
+            string head = fail ? "MISSION FAILED" : "CHECKPOINT";
+            Ui.Text(head, Ui.Mid(0.5f, head, 0.24f), fail ? 0.142f : 0.158f, 0.24f, Color.FromArgb(235, 242, 220, 200), Ui.TitleFont);
+            string sub = fail ? "WAIT FOR THE HOST" : "RELOADING TOGETHER";
+            Ui.Text(sub, Ui.Mid(0.5f, sub, 0.18f), fail ? 0.176f : 0.192f, 0.18f, Paper, Ui.TitleFont);
+            if (!fail) return;
+            string row = "retry the checkpoint or restart the mission";
+            Ui.Text(row, Ui.Mid(0.5f, row, 0.16f), 0.206f, 0.16f, Gold, Ui.TitleFont);
         }
     }
 }

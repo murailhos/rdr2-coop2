@@ -33,6 +33,7 @@ namespace RDR2Coop.Net
         PoseFlags _last;
         long _lastMs = -BreakMs - 1, _holdUntil, _climbSince = -1, _fallSince = -1, _checkAt = -1;
         bool _limp;   // this knock-over or fall has had its ragdoll
+        int _cover;   // 1 enter, -1 leave, 0 none. One task each.
 
         // pose: theirs now; near: the stand-in is within reach of where they are (moves play only then).
         public StanceStep Update(PoseFlags pose, bool near, long now)
@@ -42,6 +43,7 @@ namespace RDR2Coop.Net
                 _last = pose;
                 _limp = (pose & (PoseFlags.Ragdoll | PoseFlags.Falling)) != 0;
                 _holdUntil = 0;
+                _cover = 0;
                 _climbSince = _fallSince = _checkAt = -1;
             }
             var rose = pose & ~_last;
@@ -53,7 +55,10 @@ namespace RDR2Coop.Net
             // A dive is its own move (the game may call it a jump or a fall as well): dive, not jump, and no limp fall into the water.
             if ((rose & PoseFlags.Evading) != 0 && near && now >= _holdUntil) { step |= StanceStep.Evade; _holdUntil = now + DiveMs; }
             else if ((rose & PoseFlags.Diving) != 0 && near && now >= _holdUntil) { step |= StanceStep.Dive; _holdUntil = now + DiveMs; }
-            if ((pose & (PoseFlags.Diving | PoseFlags.Evading)) != 0) _limp = true;
+            if ((pose & (PoseFlags.Diving | PoseFlags.Evading | PoseFlags.Swimming)) != 0) _limp = true;   // a dive into water is not a knock-over
+            if ((rose & PoseFlags.Cover) != 0) _cover = 1;
+            else if ((fell & PoseFlags.Cover) != 0) _cover = -1;
+            if ((pose & PoseFlags.Cover) != 0) step |= StanceStep.Hold;   // stay in the cover, don't stream through the wall
             if ((rose & PoseFlags.Jumping) != 0 && near && now >= _holdUntil) { step |= StanceStep.Jump; _holdUntil = now + JumpMs; }
 
             if ((pose & PoseFlags.Climbing) == 0) _climbSince = -1;
@@ -78,6 +83,14 @@ namespace RDR2Coop.Net
 
             if (now < _holdUntil || (_climbSince >= 0 && now - _climbSince < ClimbMaxMs)) step |= StanceStep.Hold;
             return step;
+        }
+
+        /// <summary>1 enter cover, -1 leave, 0 nothing. Cleared once read, so each edge is one task.</summary>
+        public int TakeCover()
+        {
+            int c = _cover;
+            _cover = 0;
+            return c;
         }
 
         // Left on another level: more than 1.5 m above or below them while nearly under or over them

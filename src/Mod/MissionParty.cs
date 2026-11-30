@@ -33,7 +33,6 @@ namespace RDR2Coop.Mod
         readonly FollowPrompt _prompt = new FollowPrompt();
         bool _hidden;          // our screen is faded and we are frozen for the host's cutscene
         bool _require, _hostWasScene, _sawRelease;
-        long _pulled = -10000, _requireSince;
         int _lastCash = -1;
         readonly Random _rng = new Random();
         bool _rejoin;          // our last session ended while we were in a party: the next invite is a reconnect
@@ -157,6 +156,7 @@ namespace RDR2Coop.Mod
             if (_mode == Mode.Hosting)
             {
                 if (!link.IAmHost) { End(link, "you're no longer the host"); return; }
+                if (MissionProbe.InMissionScene || Cutscenes.Playing) return;
                 // Money the host makes in a story mission goes to every member too (not free-roam cash: the party is always on).
                 // Not what the mod paid us (gifts, a gift back, the mod's tables): a Give the balance doesn't show yet counts next tick
                 // (shortcut: cash spent in the same tick as a Give stays counted as mod money, so that much mission money isn't shared).
@@ -190,15 +190,19 @@ namespace RDR2Coop.Mod
             NoteScene(host, now);
 
             // Far from the host and about to be faded out or moved: ask first. Close by, we're in their world already.
-            // After a shared cutscene he is brought in, not asked.
-            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now) || (_goNow && wanted);
+            // During her mission the timer does not drag them. Y still goes. Nothing restarts the mission.
+            bool story = (host.Flags & StateFlags.InMission) != 0;
+            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted);
             _goNow = false;
             if (wanted && !go)
             {
                 if (_prompt.Asking && now - _lastSay > 2500)   // keep the question on screen: other subtitles would replace it
                 {
                     _lastSay = now;
-                    Say($"Co-op: going to {link.NameOf(_host)} in {_prompt.SecondsLeft(now)} s - press N to stay here, Y to go now");
+                    if (story)
+                        Say($"Co-op: {link.NameOf(_host)} is far. Press Y to go to them. Staying does not restart the mission.");
+                    else
+                        Say($"Co-op: going to {link.NameOf(_host)} in {_prompt.SecondsLeft(now)} s - press N to stay here, Y to go now");
                 }
                 return;
             }
@@ -208,22 +212,21 @@ namespace RDR2Coop.Mod
                 Hide();
                 if (Cutscenes.Playing) return;   // the host's cutscene plays here too (Cutscenes.cs): no black screen
                 DrawWaiting(link.NameOf(_host), (host.Flags & StateFlags.InCutscene) != 0);
-                if (now - _lastSay > 4000) { _lastSay = now; Say($"Co-op: {link.NameOf(_host)} is in a cutscene"); }
                 return;
             }
             if (_hidden)
             {
                 // The cutscene or transition is over: join the host, then show.
-                if (me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f) MoveTo(host);
+                if (me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host)) MoveTo(host, link);
                 Show();
                 return;
             }
             if (RequireAfterScene(host, me, link, now)) return;
-            if (far)
+            if (far && !SnowBlocked(host))
             {
                 CAM.DO_SCREEN_FADE_OUT(300);
                 for (int i = 0; i < 20 && !CAM.IS_SCREEN_FADED_OUT(); i++) Script.Yield();
-                MoveTo(host);
+                MoveTo(host, link);
                 CAM.DO_SCREEN_FADE_IN(800);
                 Say($"Co-op: brought you back to {link.NameOf(_host)}");
             }
@@ -257,8 +260,9 @@ namespace RDR2Coop.Mod
         static void DrawWaiting(string host, bool cutscene)
         {
             GRAPHICS.DRAW_RECT(0.5f, 0.5f, 1f, 1f, 0, 0, 0, 255, true, false);
-            string line = cutscene ? $"{host} is in a cutscene" : $"{host} is loading";
-            const string next = "you'll join them when it ends (the cutscene plays in their game)";
+            string who = string.IsNullOrEmpty(host) ? "She" : host;
+            string line = cutscene ? who + " is in a cutscene." : who + " is loading.";
+            const string next = "You'll join them when it ends.";
             Ui.Text(line, 0.5f - line.Length * 0.00875f * 0.55f, 0.45f, 0.55f, Color.FromArgb(255, 235, 225, 200));
             Ui.Text(next, 0.5f - next.Length * 0.00875f * 0.4f, 0.5f, 0.4f, Color.FromArgb(220, 200, 190, 170));
         }
@@ -283,63 +287,59 @@ namespace RDR2Coop.Mod
         void NoteScene(PlayerState host, long now)
         {
             bool scene = (host.Flags & StateFlags.InCutscene) != 0;
-            if (Cutscenes.Released && !_sawRelease) { _require = true; _requireSince = now; }
+            if (Cutscenes.Released && !_sawRelease) _require = true;
             _sawRelease = Cutscenes.Released;
-            if (_hostWasScene && !scene) { _require = true; _requireSince = now; }
+            if (_hostWasScene && !scene) _require = true;
             _hostWasScene = scene;
         }
 
-        // After a shared cutscene this game has to be in her mission and beside her.
-        // True: the rest of the tick stays put until that is true.
+        // The scene ended. They keep walking. A checkpoint still shares her position.
+        // This does not restart the mission to fetch someone.
         bool RequireAfterScene(PlayerState host, Ped me, ServerLink link, long now)
         {
             NoteScene(host, now);
             if (!_require || (host.Flags & (StateFlags.InCutscene | StateFlags.ScreenFaded)) != 0) return false;
-            bool hostMission = (host.Flags & StateFlags.InMission) != 0;
-            bool enrolled = PossePlay.InMission(true, hostMission, MissionAssist.HasFeed);
-            if (!enrolled && now - _requireSince > PossePlay.ReloadHoldMs) { _require = false; return false; }
-            float dist = me.Position.DistanceTo(CoopScript.ToGame(host.Position));
-            if (PossePlay.Pull(true, dist) && now - _pulled > 4000)
+            _require = false;
+            CoopScript.Log("mission: cutscene over; they walk, the mission stays");
+            return false;
+        }
+
+        // Beside the host, on the ground, clear of their horse and of a fail
+        // volume sitting on their feet. A spot that never loads leaves the
+        // guest where they are. It does not fail the mission.
+        internal static bool MoveTo(PlayerState host, ServerLink link = null)
+        {
+            var me = Game.Player.Character;
+            if (me == null || !me.Exists()) return false;
+            double r = host.Heading * Math.PI / 180.0;
+            var at = CoopScript.ToGame(host.Position) + new Vector3((float)Math.Cos(r) * 4f, (float)Math.Sin(r) * 4f, 0f);
+            int mover = RideDouble.Mover(me);
+            STREAMING.REQUEST_COLLISION_AT_COORD(at);
+            for (int i = 0; i < 60 && !ENTITY.HAS_COLLISION_LOADED_AROUND_ENTITY(mover); i++) Script.Yield();
+            if (!ENTITY.HAS_COLLISION_LOADED_AROUND_ENTITY(mover))
             {
-                _pulled = now;
-                MoveTo(host);
-                dist = 0f;
-                CoopScript.Log("mission: after the cutscene, brought to her so this game is in the mission");
-            }
-            if (enrolled && dist <= PossePlay.WithHostMetres)
-            {
-                _require = false;
-                CoopScript.Log("mission: in the mission after the cutscene");
+                CoopScript.Log("party: could not bring them in");
+                if (link != null && !link.IAmHost) link.SendNotice(link.HostId, NoticeKind.Chat, "could not bring them in");
                 return false;
             }
-            if (!enrolled) DrawMust(link.NameOf(_host));
+            ENTITY.SET_ENTITY_COORDS(mover, at, false, false, false, false);
+            CoopScript.Log($"party: on the ground beside the host at {at}");
             return true;
         }
 
-        static void DrawMust(string host)
+        bool _snowSaid;
+        bool SnowBlocked(PlayerState host)
         {
-            GRAPHICS.DRAW_RECT(0.5f, 0.90f, 0.38f, 0.058f, 6, 5, 4, 196, false, false);
-            GRAPHICS.DRAW_RECT(0.5f, 0.874f, 0.38f, 0.002f, 229, 184, 75, 220, false, false);
-            string a = "YOU MUST BE IN THE MISSION";
-            string b = "joining " + (string.IsNullOrEmpty(host) ? "her" : host);
-            Ui.Text(a, Ui.Mid(0.5f, a, 0.20f), 0.880f, 0.20f, Color.FromArgb(240, 229, 184, 75), Ui.TitleFont);
-            Ui.Text(b, Ui.Mid(0.5f, b, 0.16f), 0.906f, 0.16f, Color.FromArgb(235, 242, 242, 242), Ui.TitleFont);
+            if (!StoryBeat.Blocked(MissionProbe.RunningName, MissionAssist.FeedScript, host.Position)) return false;
+            if (!_snowSaid)
+            {
+                _snowSaid = true;
+                Say("Co-op: Chapter 1 can't take a second player. Load Chapter 2.");
+                CoopScript.Log("chapter 1: not moving a second player into the snow");
+            }
+            return true;
         }
 
-        // Next to the host (a couple of metres behind them), on the ground,
-        // horse and all if we ride.
-        internal static void MoveTo(PlayerState host)
-        {
-            var me = Game.Player.Character;
-            double r = host.Heading * Math.PI / 180.0;
-            var at = CoopScript.ToGame(host.Position) + new Vector3((float)Math.Sin(r) * 2.5f, (float)-Math.Cos(r) * 2.5f, 0f);
-            STREAMING.REQUEST_COLLISION_AT_COORD(at);
-            int mover = RideDouble.Mover(me);
-            ENTITY.SET_ENTITY_COORDS(mover, at, false, false, false, false);
-            for (int i = 0; i < 60 && !ENTITY.HAS_COLLISION_LOADED_AROUND_ENTITY(mover); i++) Script.Yield();
-            CoopScript.Log($"party: moved next to the host at {at}");
-        }
-
-        static void Say(string text) { if (!TableGames.Hold(text)) RDR2.UI.Screen.DisplaySubtitle(text); }
+        static void Say(string text) { CoopScript.Say(text); }
     }
 }

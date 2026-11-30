@@ -61,7 +61,7 @@ namespace RDR2Coop.Mod
                               .Select(l => (text: l.text, color: Tones[l.tone])).ToList();
                 _width = Math.Min(640f, 32f + 10f * _lines.Max(l => l.text.Length));   // ~10 px a character, as the party list reckons
             }
-            if (Activities.Busy || MissionProbe.InMissionScene || HUD.IS_PAUSE_MENU_ACTIVE() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) return;
+            if (Activities.Busy || MissionProbe.InMissionScene || Cutscenes.Playing || HUD.IS_PAUSE_MENU_ACTIVE() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) return;
             Ui.Panel(_lines, _width, 1264f - _width, Top);
         }
 

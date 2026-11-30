@@ -39,11 +39,22 @@ namespace RDR2Coop.Net
         public bool Push(PlayerState s, long arrivedMs)
         {
             if (_any && s.Seq <= _lastSeq) return false;
+            if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > 2000)
+                _buffer.Clear();   // a gap: the next point is where they are, not a slide out of the bind pose
             _lastSeq = s.Seq;
             _any = true;
             _buffer.Add(new Entry { ArrivedMs = arrivedMs, State = s });
             if (_buffer.Count > 32) _buffer.RemoveRange(0, _buffer.Count - 32);
             return true;
+        }
+
+        // The newest point only, so a stand-in that was stuck is not walked out of the bind pose.
+        public void Snap()
+        {
+            if (_buffer.Count <= 1) return;
+            var last = _buffer[_buffer.Count - 1];
+            _buffer.Clear();
+            _buffer.Add(last);
         }
 
         public PlayerState Sample(long nowMs)

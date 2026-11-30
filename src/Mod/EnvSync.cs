@@ -19,6 +19,7 @@ namespace RDR2Coop.Mod
 
         public unsafe void HostTick(ServerLink link, long now)
         {
+            if (Held()) return;
             if (now - _lastSentMs < SendEveryMs) return;
             _lastSentMs = now;
             uint w1 = 0, w2 = 0;
@@ -32,6 +33,7 @@ namespace RDR2Coop.Mod
         // From the host. inHostsArea: we're showing the host's area (their weather is ours).
         public void OnClock(string text, bool inHostsArea)
         {
+            if (Held()) return;   // the notice can arrive on the quiet tick; the clock waits
             if (Activities.Busy) return;   // mini-games run the clock their own way (slower): it catches up after
             var f = (text ?? "").Split(' ');
             if (f.Length < 6 || !int.TryParse(f[0], out int h) || !int.TryParse(f[1], out int m) || !int.TryParse(f[2], out int s)
@@ -50,5 +52,10 @@ namespace RDR2Coop.Mod
             MISC.SET_CURR_WEATHER_STATE(w1, w2, Math.Max(0f, Math.Min(1f, mix)), true);
             if (!_loggedWeather) { _loggedWeather = true; CoopScript.Log($"weather follows the host's ({w1:X8} -> {w2:X8})"); }
         }
+
+        // Wind and snow come from that weather pair. No separate native.
+        static bool Held() =>
+            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+            || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
     }
 }

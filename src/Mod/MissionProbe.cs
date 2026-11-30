@@ -64,13 +64,17 @@ namespace RDR2Coop.Mod
         // A checkpoint number moving while the script keeps running (the saloon
         // door, an objective reached) leaves script handles unsafe. The 4 s hold
         // ended and the next prompts line was the last thing she wrote before
-        // the crash (15:38:55). Twenty seconds of quiet for the whole tick, and
-        // the recorder stays off entity questions for the same stretch.
+        // the crash (15:38:55). After MCS4 the same thing ran in a burst
+        // (8→9→10→23→24→25, one step each time the 20 s ended) and the first
+        // full tick after the last hold was the prompts line, an 80 s gap, and
+        // the process. Twenty seconds with no new natives. Entity questions
+        // stay off for two minutes. Ride 2 died on the tick that minute ended,
+        // as Find Lenny became Go to Lenny.
         public static void HoldBrief()
         {
             int until = Environment.TickCount + 20000;
             if (_restartUntil == 0 || unchecked(until - _restartUntil) > 0) _restartUntil = until;
-            HoldEntities(20000);
+            HoldEntities(120000);
         }
 
         // Label and Deaths must not ask about script-slot handles while this is set.
@@ -97,6 +101,9 @@ namespace RDR2Coop.Mod
         internal static int TestScene;
         internal static string TestLabel, TestMission;
         public static bool StoryMission => _storyMission;
+        // The first full tick after a hold: still no scan, no prompt walk, no part query.
+        public static bool ReleaseTick { get; private set; }
+        static bool _wasHold;
         static bool _storyMission;
         int _lastCheckpoint = -2;
         string _lastScene;
@@ -112,14 +119,17 @@ namespace RDR2Coop.Mod
         // Returns true when the running mission changed.
         public bool Tick(long now)
         {
+            bool holdNow = HostQuiet || RestartHold || EntityHold || InMissionScene;
+            ReleaseTick = _wasHold && !holdNow;
+            _wasHold = holdNow;
             ScriptStarted = false;
             if (HostQuiet)
             {
                 // No anim natives here. A checkpoint change during SAL1_INT was treated as
                 // the scene ending, and the full tick about 11 seconds in closed her.
                 // Only a cleared scene handle or a cleared label ends it. A different
-                // label is the next scene: stay quiet. Two seconds later the yellow line
-                // is read again.
+                // label is the next scene: stay quiet, and say so without asking the scene
+                // which ped is in it. Two seconds later the yellow line is read again.
                 int scene = TestScene != 0 ? TestScene : GlobalsOk ? GInt(SceneHandle) : 0;
                 string label = scene == 0 ? null : GlobalText(SceneLabelGlobal, 24);
                 bool over = scene == 0 || (label != null && label.Length == 0);
@@ -127,6 +137,7 @@ namespace RDR2Coop.Mod
                 {
                     _quietReleaseAt = 0;
                     if (scene != 0) Scene = scene;
+                    NoteNewScene(scene, label);
                     return false;
                 }
                 if (_quietReleaseAt == 0) _quietReleaseAt = Environment.TickCount;
@@ -155,21 +166,47 @@ namespace RDR2Coop.Mod
                     // Logged once: does this game leave leftovers in the upper half of a yes/no answer (read from the lower
                     // half since 1 Nov; before, every check said yes in those games)? IS_PED_SWIMMING is false here.
                     ulong* r = RDR2DN.NativeFunc.Invoke(0x9DE327631295B4C2, (ulong)me);
-                    if (r != null) CoopScript.Log($"native answers: IS_PED_SWIMMING raw {*r:X16}: upper half " + ((*r >> 32) != 0 ? "NOT clear (leftovers: yes/no answers are read from the lower half)" : "clear"));
+                    if (r != null)
+                    {
+                        bool readsFalse = *(int*)r == 0;
+                        YesNoTrusted = readsFalse;
+                        CoopScript.Log($"native answers: IS_PED_SWIMMING raw {*r:X16}: upper half " + ((*r >> 32) != 0 ? "NOT clear (leftovers: yes/no answers are read from the lower half)" : "clear")
+                            + (readsFalse ? "; a false answer still reads false" : "; a false answer did not read false: new yes/no globals stay unused"));
+                    }
                 }
 #endif
             }
             if (RestartHold)
             {
                 if (now - _lastCheckMs >= 1000) { _lastCheckMs = now; NoteRunning(); }
+                // The scene can start during these 20 s. Asking it nothing: the label
+                // global is enough. Waiting until the hold ended is why MCS4 began
+                // on the guest with the host already 9 s in.
+                int scene = TestScene != 0 ? TestScene : GlobalsOk ? GInt(SceneHandle) : 0;
+                string label = scene == 0 ? null : TestScene != 0 ? TestLabel : GlobalText(SceneLabelGlobal, 24);
+                NoteNewScene(scene, label);
                 return false;
             }
             if (GlobalsOk) ReadStage();
             if (RestartHold || EntityHold) return false;
-            if (GlobalsOk && _storyMission && !InMissionScene && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
+            if (GlobalsOk && _storyMission && !InMissionScene && !SceneSettling && !ReleaseTick && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
             if (now - _lastCheckMs < 1000) return false;
             _lastCheckMs = now;
             return NoteRunning();
+        }
+
+        // A label that was not the last scene. Same label again is not a new scene:
+        // the global still names the one that just ended, and announcing it at
+        // time 0 made the guest build it a second time.
+        void NoteNewScene(int scene, string label)
+        {
+            if (scene == 0 || string.IsNullOrEmpty(label) || label == _lastScene) return;
+            Scene = scene;
+            InMissionScene = true;
+            SceneLabel = label;
+            CoopScript.Log($"story cutscene playing: {label}");
+            CoopScript.StartTrace();
+            _lastScene = label;
         }
 
         bool NoteRunning()
@@ -269,6 +306,12 @@ namespace RDR2Coop.Mod
 
         // Globals read through their raw address: ScriptHookRDR2DotNet builds made after
         // its 2.2.0 release (still calling themselves 2.2.0) dropped Global.GetInt/GetFloat/GetVector3.
+        /// <summary>A known-false yes/no still read false. Until then a new yes/no global is not used.</summary>
+        public static bool YesNoTrusted { get; private set; }
+
+        /// <summary>A yes/no script global. False until <see cref="YesNoTrusted"/>, so a stuck "yes" is not a new answer.</summary>
+        public static bool YesNo(int global) => YesNoTrusted && GInt(global) != 0;
+
         internal static unsafe int GInt(int global) { var p = (int*)Game.GetGlobalPtr(global).MemoryAddress; return p == null ? 0 : *p; }
         internal static unsafe float GFloat(int global) { var p = (float*)Game.GetGlobalPtr(global).MemoryAddress; return p == null ? 0f : *p; }
         static unsafe RDR2.Math.Vector3 GVec(int global)

@@ -125,7 +125,10 @@ namespace RDR2DN
 			}
 			catch (Exception ex)
 			{
-				Log.Message(Log.Level.Error, "Unable to load ", Path.GetFileName(apiPath), ": ", ex.ToString());
+				if ((ex.ToString() ?? "").IndexOf("800711C7", StringComparison.OrdinalIgnoreCase) >= 0)
+					Log.Message(Log.Level.Error, "Smart App Control blocked RDR2Coop.Api.dll (0x800711C7). Allow that dll.");
+				else
+					Log.Message(Log.Level.Error, "Unable to load ", Path.GetFileName(apiPath), ": ", ex.ToString());
 			}
 		}
 

@@ -25,7 +25,29 @@ namespace RDR2Coop.Net
             new Emote { Label = "Laugh", Dict = "script_re@duel_winner@taunt", Clip = "laughing_ped01", Ms = -1 },                  // beat_duel_winner
             new Emote { Label = "Yes (nod)", Dict = "AI_GESTURES@GEN_MALE@STANDING@SPEAKER", Clip = "positive_nod_f_001", Ms = -1 }, // mudtown3_outro
             new Emote { Label = "No (wave it off)", Dict = "AI_GESTURES@ARTHUR@STANDING@SPEAKER", Clip = "annoyed_dismiss_r_003", Ms = -1 },   // mob1
+            new Emote { Label = "Drink", Dict = "amb_rest_drunk@world_human_drinking@male_a@idle_a", Clip = "idle_a", Ms = 3000 },   // a tonic, once
+            new Emote { Label = "Eat", Dict = "amb_rest@world_human_eating@male_a@idle_a", Clip = "idle_b", Ms = 3000 },             // satchel, once
+            new Emote { Label = "Smoke", Dict = "amb_wander@world_human_smoke@male_a@idle_a", Clip = "idle_a", Ms = 4000 },         // upper body
+            new Emote { Label = "Guitar", Dict = "amb_misc@world_human_guitar@male_a@idle_a", Clip = "idle_a", Ms = 4000 },         // upper body
         };
+
+        // The set that is mirrored: locomotion, aim, fire, grapple, strike, knockout,
+        // dive, carry, fish, sit, and drink, plus one eat, one smoke, and one guitar.
+        // An arbitrary task hash is not played.
+        public static int Index(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return -1;
+            for (int i = 0; i < All.Length; i++)
+                if (All[i].Label == label) return i;
+            return -1;
+        }
+
+        public static bool OneShot(int index) =>
+            index >= 0 && index < All.Length &&
+            (All[index].Label == "Drink" || All[index].Label == "Eat" || All[index].Label == "Smoke" || All[index].Label == "Guitar");
+
+        public static bool Upper(int index) =>
+            index >= 0 && index < All.Length && (All[index].Label == "Smoke" || All[index].Label == "Guitar");
 
         public static string Line(int index) => "play " + index.ToString(CultureInfo.InvariantCulture);
 

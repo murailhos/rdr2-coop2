@@ -30,6 +30,9 @@ namespace RDR2Coop.Mod
             public long StrikeMs;
             public bool Targetable;
             public bool TargetLogged;
+            public bool NameBlanked;
+            public string Prompt;
+            public bool BloodPool;
             public long BusyUntilMs;
             public bool Standing;
             public int Blip;
@@ -116,8 +119,8 @@ namespace RDR2Coop.Mod
         {
             _link = link;
             _ownerId = owner;
-            if (!Bubbles) SuppressAmbient();
-            if (!Bubbles && now - _lastClearMs > 1000)
+            if (!Bubbles && !AllowAmbient) SuppressAmbient();
+            if (!Bubbles && !AllowAmbient && now - _lastClearMs > 1000)
             {
                 _lastClearMs = now;
                 ClearLocalPeds(puppets.Values);
@@ -178,6 +181,7 @@ namespace RDR2Coop.Mod
                     unsafe { PED.GET_PED_LAST_DAMAGE_BONE(kv.Value.Ped, &b); }
                     uint how = PED.GET_PED_CAUSE_OF_DEATH(kv.Value.Ped);
                     link.SendHit(owner, kv.Key, Hit.Kill, b, how);
+                    if (kv.Value.Guarded != true) Blood.Spray(kv.Value.Ped, b == Hit.HeadBone, how);
                     CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) killed in our game by us (cause {how:X8}): told {owner}'s game to kill it");
                     continue;
                 }
@@ -191,13 +195,15 @@ namespace RDR2Coop.Mod
                     link.SendAction(owner, ActionKind.Knockout, kv.Key);
                     CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) knocked out by us: told {owner}'s game");
                 }
-                bool tackled = BrawlStrike.Tackle(true, melee == kv.Value.Ped, grappled,
+                bool horse = PED._IS_THIS_MODEL_A_HORSE(kv.Value.Model);
+                bool tackled = !horse && BrawlStrike.Tackle(BrawlStrike.Open(false, false), melee == kv.Value.Ped, grappled,
                     PED.IS_PED_RAGDOLL(kv.Value.Ped), lunging);
-                if ((brawl == Brawl.Kind.Grapple || tackled) && BrawlStrike.Again(now, kv.Value.GrappleMs))
+                if (!horse && (brawl == Brawl.Kind.Grapple || tackled) && BrawlStrike.Again(now, kv.Value.GrappleMs))
                 {
                     bool first = kv.Value.GrappleMs == 0 || now - kv.Value.GrappleMs > 2000;
                     kv.Value.GrappleSent = true;
                     kv.Value.GrappleMs = now;
+                    kv.Value.BusyUntilMs = now + 1800;   // Steer would cancel the hold
                     link.SendAction(owner, ActionKind.Grapple, kv.Key);
                     if (first) CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) tackled by us: told {owner}'s game");
                 }
@@ -224,6 +230,7 @@ namespace RDR2Coop.Mod
                         kv.Value.BusyUntilMs = now + react;
                     }
                     link.SendHit(owner, kv.Key, (short)Math.Min(damage, Hit.MaxDamage), bone, weapon);   // more is dropped as a bad packet
+                    if (kv.Value.Guarded != true) Blood.Spray(kv.Value.Ped, bone == Hit.HeadBone, weapon);
                     if (now - _hitLogMs > 1000) { _hitLogMs = now; CoopScript.Log($"hit sent to {owner}'s game: copy {kv.Key}, damage {damage}"); }
                 }
             }
@@ -247,8 +254,10 @@ namespace RDR2Coop.Mod
             PED.RESURRECT_PED(m.Ped);
             PED.REVIVE_INJURED_PED(m.Ped);
             if (ENTITY.IS_ENTITY_DEAD(m.Ped)) return false;
+            PED.CLEAR_PED_BLOOD_DAMAGE(m.Ped);
+            m.BloodPool = false;
             TASK.CLEAR_PED_TASKS_IMMEDIATELY(m.Ped, false, true);
-            m.KillSentMs = 0; m.KillPending = false; m.LastTaskMs = 0; m.Guarded = null; m.KnockoutSent = false; m.GrappleSent = false; m.Targetable = false;
+            m.KillSentMs = 0; m.KillPending = false; m.LastTaskMs = 0; m.Guarded = null; m.KnockoutSent = false; m.GrappleSent = false; m.GrappleMs = 0; m.Targetable = false;
             return true;
         }
 
@@ -287,6 +296,7 @@ namespace RDR2Coop.Mod
                 _mirrors[e.Id] = m;
             }
             if (Cutscenes.Scripted.Contains(m.Ped)) return;   // playing the host's cutscene here
+            if (Carrying.Copies.Contains(m.Ped)) return;   // a carried body is not also walked
 
             // The owner's horse and a story mission's allies: shown, never hurt here, since the owner's game ignores
             // our hits on them (a copy we could kill only dropped and came back). Anyone else is damage-trapped.
@@ -338,8 +348,53 @@ namespace RDR2Coop.Mod
                         PED.SET_PED_CAN_RAGDOLL(m.Ped, true);
                         ENTITY.SET_ENTITY_CAN_BE_DAMAGED(m.Ped, true);
                     }
-                    string who = GangNames.From(e.Model);
-                    if (who != null) PED._SET_PED_PROMPT_NAME(m.Ped, who);
+                    // Isham Odell, Pruett Brackett, and Cynthia Paxton are ambient
+                    // saloon names. One blank, after a model change clears
+                    // NameBlanked, stops them. Not a scan, and not on the host
+                    // during EntityHold: that tick is the one that closed her.
+                    if (Cutscenes.Playing || Cutscenes.Scripted.Contains(m.Ped)) { }
+                    else if (MissionProbe.EntityHold && _link != null && _link.IAmHost) { }
+                    else if (MissionProbe.StoryMission)
+                    {
+                        // After the scene, a gang member may have their name back.
+                        // Anyone else stays blank until the mission ends. No list of
+                        // town names: the blank covers every stranger.
+                        string gang = GangNames.From(e.Model);
+                        if (gang != null)
+                        {
+                            if (m.Prompt != gang)
+                            {
+                                PED._SET_PED_PROMPT_NAME(m.Ped, gang);
+                                m.Prompt = gang;
+                            }
+                        }
+                        else if (!m.NameBlanked)
+                        {
+                            PED._SET_PED_PROMPT_NAME(m.Ped, " ");
+                            m.NameBlanked = true;
+                            m.Prompt = " ";
+                        }
+                    }
+                    else
+                    {
+                        // The mission is over. A hold tick does not rename anyone.
+                        bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+                        if (!hold && m.NameBlanked)
+                        {
+                            PED._SET_PED_PROMPT_NAME(m.Ped, "");
+                            m.Prompt = "";
+                            m.NameBlanked = false;
+                        }
+                        if (!hold)
+                        {
+                            string who = GangNames.From(e.Model);
+                            if (who != null && m.Prompt != who)
+                            {
+                                PED._SET_PED_PROMPT_NAME(m.Ped, who);
+                                m.Prompt = who;
+                            }
+                        }
+                    }
                 }
             }
             else if (m.Targetable)
@@ -365,6 +420,12 @@ namespace RDR2Coop.Mod
             if (e.Dead)
             {
                 if (!deadHere) ENTITY.SET_ENTITY_HEALTH(m.Ped, 0, 0);
+                if (!m.BloodPool && (e.Flags & (EntityFlags.Animal | EntityFlags.PlayerHorse | EntityFlags.Protected)) == 0)
+                {
+                    m.BloodPool = true;
+                    Blood.Pool(m.Ped);
+                    Blood.Spray(m.Ped, false);
+                }
                 return;
             }
             if (deadHere)
@@ -406,18 +467,35 @@ namespace RDR2Coop.Mod
 
             // In a vehicle: sit in the copy's seat; the vehicle's steering moves them.
             bool seated = false;
-            int inside = VehicleHandle(e.VehicleId);   // a copy wagon, or a copy train's engine
+            int inside = SeatVehicle(e.VehicleId, e.Seat);   // a wagon, or a train carriage that already exists
             if (inside != 0)
                 seated = Peds.SitIn(m.Ped, inside, e.Seat);
+            else if (e.VehicleId != 0)
+            {
+                // The carriage is not here yet, or the seat would leave them in the air. Not deleted.
+            }
             else if (PED.IS_PED_IN_ANY_VEHICLE(m.Ped, false))
                 TASK.CLEAR_PED_TASKS_IMMEDIATELY(m.Ped, false, true);   // got out in the owner's game
-
-            if (e.Weapon != 0 && e.Weapon != m.Weapon && WEAPON.IS_WEAPON_VALID(e.Weapon))
+            if (!seated && inside != 0 && e.VehicleId != 0
+                && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
             {
-                WEAPON.GIVE_WEAPON_TO_PED(m.Ped, e.Weapon, 100, true, false, 0, false, 0.5f, 1f, 0, true, 0f, false);
-                WEAPON.SET_PED_INFINITE_AMMO(m.Ped, true, e.Weapon);
-                WEAPON.SET_CURRENT_PED_WEAPON(m.Ped, e.Weapon, true, 0, false, false);
-                m.Weapon = e.Weapon;
+                var at = Peds.Position(inside);
+                ENTITY.SET_ENTITY_COORDS(m.Ped, at, false, false, false, false);
+                return;
+            }
+
+            bool beast = (e.Flags & EntityFlags.Animal) != 0 && !PED._IS_THIS_MODEL_A_HORSE(m.Model);
+            if (!beast && e.Weapon != 0 && e.Weapon != m.Weapon && WEAPON.IS_WEAPON_VALID(e.Weapon))
+            {
+                if (!WEAPON._HAS_WEAPON_ASSET_LOADED(e.Weapon)) WEAPON._REQUEST_WEAPON_ASSET(e.Weapon, 31, false);
+                else
+                {
+                    WEAPON.GIVE_WEAPON_TO_PED(m.Ped, e.Weapon, 100, true, false, 0, false, 0.5f, 1f, 0, true, 0f, false);
+                    WEAPON.SET_PED_INFINITE_AMMO(m.Ped, true, e.Weapon);
+                    WEAPON.SET_CURRENT_PED_WEAPON(m.Ped, e.Weapon, true, 0, false, false);
+                    WEAPON.SET_PED_CURRENT_WEAPON_VISIBLE(m.Ped, true, false, false, false);
+                    if (Peds.CurrentWeapon(m.Ped) == e.Weapon) m.Weapon = e.Weapon;
+                }
             }
 
             int newShots = Shots.NewShots(m.LastShots, e.Shots);
@@ -427,11 +505,18 @@ namespace RDR2Coop.Mod
                 Fire(m, e, newShots, puppets, now);
                 return;
             }
+            bool fighting = (e.Flags & EntityFlags.Shooting) != 0 || e.Action == EntityAction.Grappled;
+            var snap = e;
+            if (_buffer.TryRaw(e.Id, out var raw)) snap = raw;
+            if (fighting && Peds.Position(m.Ped).DistanceTo(CoopScript.ToGame(snap.Position)) > Peds.TeleportDistance)
+                ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, CoopScript.ToGame(snap.Position), snap.Heading, false, false, false);
             if (now < m.BusyUntilMs || seated) return;   // let the shots finish; seated peds ride along
-            if (ActOut(m, e, now)) return;
+            if (ActOut(m, e, puppets, now)) return;
 
             // A fistfight in the owner's game: swing here too, without hurting this player.
-            if (BrawlStrike.ShowFight(e.Dead, e.Aim, e.Action == EntityAction.Struck) && e.Action == EntityAction.None
+            // A gun stays on the aim and shot path above.
+            bool gun = e.Weapon != 0 && WEAPON.IS_WEAPON_A_GUN(e.Weapon);
+            if (!gun && BrawlStrike.ShowFight(e.Dead, e.Aim, e.Action == EntityAction.Struck) && e.Action == EntityAction.None
                 && (e.Flags & EntityFlags.Shooting) == 0)
             {
                 int who = e.Aim == _myId ? PLAYER.PLAYER_PED_ID()
@@ -445,6 +530,9 @@ namespace RDR2Coop.Mod
                         m.Standing = false;
                         PED.SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER(m.Ped, 0f);
                         PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(m.Ped, false);
+                        uint unarmed = MISC.GET_HASH_KEY("WEAPON_UNARMED");
+                        if (e.Weapon == 0 || e.Weapon == unarmed || WEAPON.IS_WEAPON_MELEE_WEAPON(e.Weapon))
+                            WEAPON.SET_CURRENT_PED_WEAPON(m.Ped, unarmed, true, 0, false, false);
                         TASK.TASK_COMBAT_PED(m.Ped, who, 0, 16);
                     }
                     return;
@@ -675,8 +763,9 @@ namespace RDR2Coop.Mod
                 TASK.TASK_USE_NEAREST_SCENARIO_TO_COORD_WARP(ped, at, 1.5f, -1, true, false, false, false);
                 return;
             }
-            ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, at, heading, false, false, false);
-            TASK.TASK_START_SCENARIO_IN_PLACE_HASH(ped, scenario, -1, true, 0, heading, false);
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+            ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, hold ? at : OnGround(at), heading, false, false, false);
+            TASK.TASK_STAND_STILL(ped, -1);
         }
 
         // The ground under a point (searching from a little above it), else the point.
@@ -768,6 +857,17 @@ namespace RDR2Coop.Mod
         public int VehicleHandle(ushort id) => id != 0 && _vehicles.TryGetValue(id, out var mv) && Peds.Exists(mv.Veh) ? mv.Veh
             : Sync.Trains && id != 0 && _trains.TryGetValue(id, out var mt) && Peds.Exists(mt.Train) ? mt.Train : 0;   // a train: its engine
 
+        // The seat they sent. A train passenger is parented to that carriage only after the carriage exists.
+        int SeatVehicle(ushort id, int seat)
+        {
+            if (id == 0) return 0;
+            if (_vehicles.TryGetValue(id, out var mv) && Peds.Exists(mv.Veh)) return mv.Veh;
+            if (!Sync.Trains || !_trains.TryGetValue(id, out var mt) || !Peds.Exists(mt.Train)) return 0;
+            if (seat <= 0) return mt.Train;
+            int i = seat - 1;
+            return i >= 0 && i < mt.Cars.Count && mt.Cars[i] != 0 ? mt.Cars[i] : 0;
+        }
+
         public ushort IdOfVehicle(int handle)
         {
             foreach (var kv in _vehicles) if (kv.Value.Veh == handle) return kv.Key;
@@ -777,7 +877,7 @@ namespace RDR2Coop.Mod
 
         // Does what the NPC is busy with in the owner's game (sitting, leaning,
         // hands up, cowering, lying limp). True while it is: no steering then.
-        bool ActOut(Mirror m, EntityState e, long now)
+        bool ActOut(Mirror m, EntityState e, IDictionary<byte, Puppet> puppets, long now)
         {
             var action = e.Action;
             // Some scenarios walk about (carrying, patrolling): just follow those.
@@ -819,9 +919,11 @@ namespace RDR2Coop.Mod
                         ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
                     break;
                 case EntityAction.Struck:
+                    if (PED.GET_PED_IS_BEING_GRAPPLED(m.Ped)) break;
                     if (changed || now - m.LastTaskMs > 400)
                     {
                         m.LastTaskMs = now;
+                        if (changed && (e.Flags & EntityFlags.Protected) == 0) Blood.Spray(m.Ped, false);
                         AUDIO.PLAY_PAIN(m.Ped, 8, 1f, false, false);
                         PED.SET_PED_TO_RAGDOLL(m.Ped, 450, 450, 0, false, false, null);
                     }
@@ -829,10 +931,20 @@ namespace RDR2Coop.Mod
                 case EntityAction.Grappled:
                     if (now - m.LastTaskMs < 500) break;
                     m.LastTaskMs = now;
-                    if (Peds.Position(m.Ped).DistanceTo(at) > 1.5f)
-                        ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
-                    if (!PED.GET_PED_IS_BEING_GRAPPLED(m.Ped))
-                        PED.SET_PED_TO_RAGDOLL(m.Ped, 800, 800, 0, false, false, null);
+                    int grappler = 0;
+                    if (puppets != null && puppets.TryGetValue(_ownerId, out var owner) && owner.Exists) grappler = owner.Handle;
+                    if (Peds.Exists(grappler))
+                    {
+                        if (Peds.Position(grappler).DistanceTo(at) > 2.5f)
+                            ENTITY.SET_ENTITY_COORDS(grappler, at.X, at.Y, at.Z, false, false, false, false);
+                        TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(grappler, m.Ped, MISC.GET_HASH_KEY("AR_GRAPPLE_FRONT_FROM_FRONT"), 0.2f, 0f, false, 0);
+                    }
+                    else
+                    {
+                        if (Peds.Position(m.Ped).DistanceTo(at) > 1.5f)
+                            ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
+                        PED.SET_PED_TO_RAGDOLL(m.Ped, 2200, 2200, 0, false, false, null);
+                    }
                     break;
                 default:   // knocked over or hogtied: limp, where the owner's lies
                     if (now - m.LastTaskMs < 800) break;
@@ -860,6 +972,7 @@ namespace RDR2Coop.Mod
                                 + side * (float)(_rng.NextDouble() * 2.4 - 1.2);
             }
             int duration = 200 + count * 350;
+            PED.SET_PED_TO_PLAYER_WEAPON_DAMAGE_MODIFIER(m.Ped, 0f);
             TASK.TASK_SHOOT_AT_COORD(m.Ped, target, duration, 0, 0UL);
             m.BusyUntilMs = now + duration;
             m.LastTaskMs = now;
@@ -902,6 +1015,9 @@ namespace RDR2Coop.Mod
             return g == _neutralGroup || g == _hostileGroup;
         }
 
+        // A paused host: the guest's own nearby people run, and the sweep stays off until she is back.
+        public static bool AllowAmbient;
+
         internal static void SuppressAmbient()
         {
             PED._SET_AMBIENT_PED_DENSITY_MULTIPLIER_THIS_FRAME(0f);
@@ -930,11 +1046,13 @@ namespace RDR2Coop.Mod
             keep.Add(PLAYER._GET_ACTIVE_HORSE_FOR_PLAYER(PLAYER.PLAYER_ID()));
             keep.Add(PED._GET_LAST_MOUNT(me.Handle));
 
+            foreach (int h in WaitingHorses.All) keep.Add(h);
+            foreach (int h in Carrying.Copies) keep.Add(h);
             var mePos = me.Position;
-            int orphans = 0, hid = 0, removedHostile = 0;
+            int orphans = 0, hid = 0, removedHostile = 0, keptOwn = 0;
             foreach (int h in EntityScan.Peds(new[] { mePos }, ClearRadius))
             {
-                if (keep.Contains(h) || !Peds.Exists(h) || PED.IS_PED_A_PLAYER(h)) continue;
+                if (keep.Contains(h) || Peds.Ours.Contains(h) || !Peds.Exists(h) || PED.IS_PED_A_PLAYER(h)) continue;
                 // The cutscene we started for the host's scene owns these people. Hiding them left Strauss
                 // (and anyone else the scene spawned) standing in the idle pose, or invisible.
                 if (Cutscenes.Playing && Cutscenes.Scene != 0 && ANIMSCENE.IS_ENTITY_PLAYING_ANIM_SCENE(h, Cutscenes.Scene)) continue;
@@ -960,13 +1078,14 @@ namespace RDR2Coop.Mod
                     if (Peds.Position(h).DistanceTo(mePos) > ClearRadius) continue;
                     if (ENTITY.IS_ENTITY_A_MISSION_ENTITY(h))
                     {
-                        if (Sync.OwnMissionsAsGuest || Peds.Ours.Contains(h)) continue;   // never the mod's own peds (wagon drivers, carried bodies, partners' horses)
+                        if (Sync.OwnMissionsAsGuest) { keptOwn++; continue; }   // the only switch that leaves camp people up
                         // Removed, not hidden: one of ours that fights us or dislikes/hates us (hidden people still shoot and
                         // grab: a hideout's Del Lobos pinned a guest, robbers and ambushers (dislike, 4) the author, invisible,
                         // 31 Oct). The rest stay hidden: removing a horse race's 12 riders made its script put them straight back
                         // every 2 s, fresh and visible, and one of the horses killed the author. The host's copies never get here
                         // (IsCopyGroup above).
                         LogOwner(h);
+                        if (BesidePartner(h, model, puppets)) continue;
                         int rel = PED.GET_RELATIONSHIP_BETWEEN_PEDS(h, me.Handle);
                         if (rel == 4 || rel == 5 || PED.IS_PED_IN_COMBAT(h, me.Handle))
                         {
@@ -979,9 +1098,11 @@ namespace RDR2Coop.Mod
                         continue;
                     }
                 }
+                if (BesidePartner(h, ENTITY.GET_ENTITY_MODEL(h), puppets)) continue;
                 ENTITY.SET_ENTITY_AS_MISSION_ENTITY(h, true, true);   // ambient peds can only be deleted as mission entities
                 Peds.Delete(h);
             }
+            if (keptOwn > 0) CoopScript.Log($"guest clear: left {keptOwn} camp people up (OwnMissionsAsGuest)");
             if (orphans > 0) CoopScript.Log($"swept {orphans} orphan copies");
             if (removedHostile > 0) CoopScript.Log($"guest clear: removed {removedHostile} of our own script-made people who fight, dislike or hate us");
             if (hid > 0) CoopScript.Log($"hid {hid} of our own script-made people (camp, side quests) while showing the owner's world ({_hidden.Count} hidden)" +
@@ -1016,6 +1137,23 @@ namespace RDR2Coop.Mod
 
         static Dictionary<uint, string> _scriptNames;
         static readonly HashSet<uint> _ownersLogged = new HashSet<uint>();
+        static readonly HashSet<long> _pairLogged = new HashSet<long>();
+
+        // A gang member standing on a partner is logged once and left where they are.
+        static bool BesidePartner(int h, uint model, IEnumerable<Puppet> puppets)
+        {
+            if (GangNames.From(model) == null) return false;
+            foreach (var p in puppets)
+            {
+                if (p == null || !p.Exists) continue;
+                if (Peds.Position(p.Handle).DistanceTo(Peds.Position(h)) > 3f) continue;
+                long key = ((long)model << 32) | ENTITY.GET_ENTITY_MODEL(p.Handle);
+                if (_pairLogged.Add(key))
+                    CoopScript.Log($"guest clear: gang member twice, models {model:X8} and {ENTITY.GET_ENTITY_MODEL(p.Handle):X8}");
+                return true;
+            }
+            return false;
+        }
 
         static unsafe void LogOwner(int h)
         {

@@ -35,6 +35,12 @@ namespace RDR2Coop.Mod
         // and then the horse we last rode counts (its load stays on it, and partners may see it waiting).
         public static void Capture(int me, int mount, ref PlayerState s, long now)
         {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene || Cutscenes.Playing)
+            {
+                s.Carrying = 0;
+                s.CarryKind = Carry.Nothing;
+                return;
+            }
             if (!Visuals.Carrying || _broken) return;
             if (now - _readMs >= EveryMs)
             {
@@ -100,10 +106,19 @@ namespace RDR2Coop.Mod
             }
             // Small and medium pelts stowed on a horse (up to three) are item hashes, not things in the world.
             if (PeltHorses.Contains(mount)) return;   // a partner's horse we rode behind them on (ride double): its pelt is our copy of theirs
-            for (int i = 0; i < 3 && _what == 0; i++)
+            int pelts = 0;
+            uint firstPelt = 0;
+            for (int i = 0; i < 3; i++)
             {
-                _what = (uint)PED._GET_PELT_FROM_HORSE(mount, i);
-                if (_what != 0) _where = Carry.Pack(Carry.Horse, Carry.PhaseHeld, i, false);
+                uint pelt = (uint)PED._GET_PELT_FROM_HORSE(mount, i);
+                if (pelt == 0) continue;
+                pelts++;
+                if (firstPelt == 0) firstPelt = pelt;
+            }
+            if (pelts > 0)
+            {
+                _what = firstPelt;
+                _where = Carry.Pack(Carry.Horse, Carry.PhaseHeld, pelts, false);   // the count: a change resends
             }
         }
 
@@ -158,6 +173,11 @@ namespace RDR2Coop.Mod
                     // Same body: the pickup finished, it changed horse slot, or it's being put down.
                     // Keeping the copy is what stops it popping to a new offset.
                     bool slotMoved = Carry.Slot(kind) != Carry.Slot(_on) || Carry.Hogtied(kind) != Carry.Hogtied(_on) || Carry.Place(kind) != Carry.Place(_on);
+                    if (_pelt && Carry.Slot(kind) != Carry.Slot(_on) && Peds.Exists(_carrier))
+                    {
+                        PED._CLEAR_PELT_FROM_HORSE(_carrier, (int)_show);
+                        if (Carry.Slot(kind) > 0) PED._SET_PELT_FOR_HORSE(_carrier, (int)_show);
+                    }
                     _on = kind;
                     _asked = false;
                     _held = false;
@@ -252,6 +272,11 @@ namespace RDR2Coop.Mod
                 if (ENTITY.IS_ENTITY_ATTACHED(_copy))
                 {
                     ENTITY.DETACH_ENTITY(_copy, true, true);
+                    if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene && Peds.Exists(_carrier))
+                    {
+                        var feet = Peds.Position(_carrier);
+                        ENTITY.SET_ENTITY_COORDS(_copy, feet, false, false, false, false);
+                    }
                     ENTITY.SET_ENTITY_VISIBLE(_copy, true);
                     if (phase == Carry.PhaseThrow)
                         ENTITY.APPLY_FORCE_TO_ENTITY_CENTER_OF_MASS(_copy, 1, 0f, 4f, 1.5f, false, false, true, false);
@@ -295,6 +320,13 @@ namespace RDR2Coop.Mod
         // stood back up: index 1 does nothing on a corpse, and index 0 on a horse is the shoulder pose.
         bool AskCarry()
         {
+            if (_copy == 0 || _carrier == 0 || !ENTITY.DOES_ENTITY_EXIST(_copy) || !Peds.Exists(_carrier)) return false;
+            if (ENTITY.IS_ENTITY_A_PED(_copy)
+                && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
+            {
+                PED.SET_PED_CAN_RAGDOLL(_copy, false);
+                TASK.CLEAR_PED_TASKS_IMMEDIATELY(_copy, false, true);   // not a ragdoll that walks
+            }
             bool hogtied = Carry.Hogtied(_on);
             if (hogtied && ENTITY.IS_ENTITY_A_PED(_copy) && ENTITY.IS_ENTITY_DEAD(_copy)) PED.RESURRECT_PED(_copy);
             uint config = ENTITY._GET_OPTIMAL_CARRY_CONFIG(_copy, Carry.ConfigIndex(Carry.Place(_on), hogtied));
@@ -306,12 +338,19 @@ namespace RDR2Coop.Mod
         // shortcut: the pin (across the shoulders, on the rump) is a guess, used only when the game won't carry the copy; tune it from a screenshot if the log says "pinned".
         void Pin()
         {
+            if (_copy == 0 || _carrier == 0 || !ENTITY.DOES_ENTITY_EXIST(_copy) || !Peds.Exists(_carrier)) return;
             if (_pinned && ENTITY.IS_ENTITY_ATTACHED_TO_ENTITY(_copy, _carrier)) return;
             bool ped = ENTITY.IS_ENTITY_A_PED(_copy), human = ped && PED.IS_PED_HUMAN(_copy);
             var hitch = Carry.Pin(Carry.Place(_on), Carry.Slot(_on), human, ped && !human);
             int bone = PED.GET_PED_BONE_INDEX(_carrier, hitch.Bone);
             if (bone < 0) bone = 0;
             ENTITY.ATTACH_ENTITY_TO_ENTITY(_copy, _carrier, bone, hitch.X, hitch.Y, hitch.Z, hitch.Pitch, hitch.Roll, hitch.Yaw, false, false, false, ped, 2, true, false, false);
+            if (!ENTITY.IS_ENTITY_ATTACHED_TO_ENTITY(_copy, _carrier))
+            {
+                ENTITY.SET_ENTITY_VISIBLE(_copy, false);   // a broken hold stays hidden until the next one takes
+                _pinned = false;
+                return;
+            }
             ENTITY.SET_ENTITY_COLLISION(_copy, false, false);   // ours to hold: it touches nothing
             ENTITY.SET_ENTITY_VISIBLE(_copy, true);
             if (!_pinned) Note($"{_show:X8} pinned on a partner's {Place} (the game didn't carry it{(_held ? " for long" : "")})");

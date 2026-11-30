@@ -52,7 +52,7 @@ namespace RDR2Coop.Mod
         public static unsafe uint CurrentWeapon(int ped)
         {
             uint hash = 0;
-            return WEAPON.GET_CURRENT_PED_WEAPON(ped, &hash, false, 0, false) ? hash : 0;
+            return WEAPON.GET_CURRENT_PED_WEAPON(ped, &hash, true, 0, false) ? hash : 0;
         }
 
         public static Vector3 Position(int ped) => ENTITY.GET_ENTITY_COORDS(ped, true, true);
@@ -101,8 +101,10 @@ namespace RDR2Coop.Mod
             // Aim a little ahead so the ped doesn't stop and start between
             // snapshots. Blend 1 = walk, 2 = run/canter, 3 = sprint/gallop.
             var ahead = CoopScript.ToGame(position + velocity * (horse ? 0.6f : 0.5f));
+            // The velocity is the sender's, unclamped. A horse past a stock gallop
+            // takes the next gait (4) so it keeps stepping instead of sliding.
             float blend = gap > snapAt ? 3f
-                        : horse ? (speed > 9f ? 3f : speed > 3.5f ? 2f : 1f)
+                        : horse ? (speed > 14f ? 4f : speed > 9f ? 3f : speed > 3.5f ? 2f : 1f)
                                 : (speed > 5.5f ? 3f : speed > 2.2f ? 2f : 1f);
             TASK.TASK_GO_STRAIGHT_TO_COORD(ped, ahead, blend, -1, heading, horse ? 0.5f : 0.2f, 0);
             standing = false;
@@ -124,7 +126,7 @@ namespace RDR2Coop.Mod
                 return now;
             }
             var ahead = CoopScript.ToGame(position + velocity * 0.6f);
-            float blend = speed > 9f ? 3f : speed > 3.5f ? 2f : 1f;
+            float blend = speed > 14f ? 4f : speed > 9f ? 3f : speed > 3.5f ? 2f : 1f;
             TASK.TASK_GO_STRAIGHT_TO_COORD(rider, ahead, blend, -1, heading, 0.5f, 0);
             standing = false;
             return now;

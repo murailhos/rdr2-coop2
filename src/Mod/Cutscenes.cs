@@ -49,13 +49,22 @@ namespace RDR2Coop.Mod
         static string _label;
         long _createdMs;
         bool _hidMe;
-        string _failedLabel, _playing;
+        string _failedLabel, _playing, _played;
+        bool _saidReplay, _sawStart, _wasLate;
         readonly HashSet<string> _requested = new HashSet<string>();
         long _endedMs = -1;
         float _rate = 1f;
 
         public void HostTick(ServerLink link, OwnedWorld owned, string mission, bool hosting, long now)
         {
+            // The minute after a checkpoint burst: do not ask the scene which ped
+            // plays which part. That question is what listed A_M_M_VALTOWNFOLK_02
+            // and then the process died on a later native in the same stretch.
+            if (MissionProbe.ReleaseTick || (MissionProbe.EntityHold && !MissionProbe.InMissionScene))
+            {
+                QuietEnded(link);
+                return;
+            }
             int scene = MissionProbe.Scene;
             string label = MissionProbe.InMissionScene ? MissionProbe.SceneLabel : null;
             if (!On || !hosting || link.Roster.Count < 2) label = null;
@@ -94,6 +103,34 @@ namespace RDR2Coop.Mod
             _sentLabel = label;
             _held = m;
             _heldAtMs = now;
+            link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, m.Write());
+        }
+
+        // The settle hold does not ask which ped plays which part. A new label still
+        // goes out at time 0, so the guest starts with her instead of 9 s later.
+        public void HoldNotice(ServerLink link, long now)
+        {
+            string label = MissionProbe.InMissionScene ? MissionProbe.SceneLabel : null;
+            if (string.IsNullOrEmpty(label))
+            {
+                if (MissionProbe.HostQuiet)
+                    Keep(link, now);
+                else
+                    QuietEnded(link);
+                return;
+            }
+            if (_sentLabel == label)
+            {
+                Keep(link, now);
+                return;
+            }
+            var m = new CutsceneMsg { Label = label, List = "NormalStart", Time = 0f };
+            _sentLabel = label;
+            _list = m.List;
+            _held = m;
+            _heldAtMs = now;
+            _lastSentMs = now;
+            CoopScript.Log($"cutscene: sending {label} during the settle, at the start (no part query)");
             link.SendNotice(Protocol.Broadcast, NoticeKind.Cutscene, m.Write());
         }
 
@@ -252,16 +289,49 @@ namespace RDR2Coop.Mod
         /// <summary>Guest side, every tick. member: we're in the host's mission party and close by.</summary>
         public void GuestTick(bool member, MirrorWorld mirror, Func<byte, int> standIn, byte host, long now)
         {
-            bool want = On && member && _last != null && !_last.End && now - _lastAtMs < CutsceneMsg.StaleMs;
+            // A notice older than 4 s used to delete the scene. The host's tick is
+            // quiet for 20 s after a checkpoint, so the same label came back with
+            // the clock already at 17 s and we built the scene again (SAL1_INT
+            // three times, MCS1 and MCS3 twice). An existing scene waits 20 s,
+            // and a label we already started is not built again unless she is
+            // back at the beginning.
+            int freshMs = _scene != 0 ? 20000 : CutsceneMsg.StaleMs;
+            bool fresh = On && _last != null && !_last.End && now - _lastAtMs < freshMs;
+            bool want = fresh && (member || _scene != 0);
             if ((_scene != 0 || _hidMe) && (!want || _label != _last.Label)) Stop(want ? "the host moved on to another cutscene" : "the host's cutscene is over");
-            if (!want) { _failedLabel = null; return; }
-            if (_failedLabel == _last.Label) return;
+            if (!want || (!member && _scene == 0)) { if (!fresh) _failedLabel = null; return; }
+            float begun = _last.Time + (now - _lastAtMs) / 1000f;
+            bool atStart = begun <= 3f;
+            // Time back at the opening, after she was already past it, is a new start
+            // of this label only. A resend, a reconnect, or a late packet past 3s is not.
+            bool restart = atStart && _wasLate && _played == _last.Label;
+            if (restart) { _played = null; _failedLabel = null; _saidReplay = false; }
+            _wasLate = !atStart;
+            _sawStart = atStart;
+            if (_failedLabel == _last.Label && !restart) return;
+            if (_scene == 0 && begun > 3f)
+            {
+                if (_played != _last.Label)
+                {
+                    _played = _last.Label;
+                    _saidReplay = false;
+                }
+                if (!_saidReplay)
+                {
+                    _saidReplay = true;
+                    CoopScript.Log($"cutscene: missed {_last.Label} (the host is already {begun:0.0} s in)");
+                }
+                return;
+            }
+            if (_scene == 0 && _played == _last.Label) return;
             if (_scene == 0)
             {
                 _label = _last.Label;
+                _played = _last.Label;
+                _saidReplay = false;
                 _scene = ANIMSCENE._CREATE_ANIM_SCENE("cutscene@" + _label, 256 | 2048, _last.List, false, true);
                 if (_scene == 0 || !ANIMSCENE.DOES_ANIM_SCENE_EXIST(_scene)) { Fail("couldn't make it"); return; }
-                if (_last.Origin.X != 0 || _last.Origin.Y != 0)   // 0 0 0: the scene's own place
+                if (_last.Origin.X != 0 || _last.Origin.Y != 0 || _last.Origin.Z != 0)   // 0,0,0: the scene's own place
                     ANIMSCENE.SET_ANIM_SCENE_ORIGIN(_scene, CoopScript.ToGame(_last.Origin), CoopScript.ToGame(_last.Rotation), 2);
                 var given = BindParts(mirror, standIn, host);
                 ANIMSCENE.LOAD_ANIM_SCENE(_scene);
@@ -313,16 +383,61 @@ namespace RDR2Coop.Mod
         // Puts each named part on the copy (or the host's stand-in) and leaves MirrorWorld alone with them.
         // Called again after the scene has started: the first notice often only has Arthur, and the others
         // show up once the mission has put them in the scene.
+        static string PartKey(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            int hat = key.IndexOf('^');
+            return hat > 0 ? key.Substring(0, hat) : key;
+        }
+
+        static bool HorsePart(string key)
+        {
+            string n = PartKey(key);
+            return n.IndexOf("HORSE", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        // Bottles, coins and chairs are the scene's own props. They are not a player ped.
+        static bool PropPart(string key)
+        {
+            string n = PartKey(key);
+            if (n.Length == 0 || HorsePart(key)) return false;
+            if (n.StartsWith("p_", StringComparison.OrdinalIgnoreCase) || n.StartsWith("s_", StringComparison.OrdinalIgnoreCase)) return true;
+            if (n.IndexOf("bottle", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (n.IndexOf("coin", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (n.IndexOf("chair", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        static string PartLabel(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return "";
+            string n = key;
+            int hat = n.IndexOf('^');
+            if (hat > 0) n = n.Substring(0, hat);
+            if (n.Equals("ARTHUR", StringComparison.OrdinalIgnoreCase) || n.Equals("player_zero", StringComparison.OrdinalIgnoreCase) || n.Equals("player", StringComparison.OrdinalIgnoreCase)) return "Arthur";
+            if (n.Equals("JOHN", StringComparison.OrdinalIgnoreCase) || n.Equals("player_three", StringComparison.OrdinalIgnoreCase)) return "John";
+            if (n.Equals("LENNY", StringComparison.OrdinalIgnoreCase) || n.Equals("CS_Lenny", StringComparison.OrdinalIgnoreCase)) return "Lenny";
+            return "";
+        }
+
         List<string> BindParts(MirrorWorld mirror, Func<byte, int> standIn, byte host)
         {
             var given = new List<string>();
             if (_last == null || _scene == 0) return given;
             foreach (var p in _last.Parts)
             {
+                if (PropPart(p.Key)) continue;
+                if (HorsePart(p.Key) && p.Value == CutsceneMsg.Host) continue;
                 int h = p.Value == CutsceneMsg.Host ? standIn(host) : mirror.HandleOf(p.Value);
-                if (h == 0) h = mirror.VehicleHandle(p.Value);
+                bool wagon = false;
+                if (h == 0) { h = mirror.VehicleHandle(p.Value); wagon = h != 0; }
                 if (h == 0 || Scripted.Contains(h)) continue;
                 ANIMSCENE.SET_ANIM_SCENE_ENTITY(_scene, p.Key, h, 0);
+                if (!wagon)
+                {
+                    string who = PartLabel(p.Key);
+                    PED._SET_PED_PROMPT_NAME(h, who.Length > 0 ? who : " ");
+                }
                 Scripted.Add(h);
                 given.Add(p.Key);
             }

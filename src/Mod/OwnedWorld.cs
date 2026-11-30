@@ -43,9 +43,9 @@ namespace RDR2Coop.Mod
         {
             // A story cutscene owns these people. Scanning them, and deleting one the scene just made, closed the host
             // a second into SAL1_INT (the Valentine saloon, someone talking to Arthur). The guest is playing that scene.
-            if (MissionProbe.InMissionScene)
+            if (MissionProbe.InMissionScene || MissionProbe.RestartHold || MissionProbe.EntityHold || MissionProbe.SceneSettling || MissionProbe.ReleaseTick)
             {
-                _tracked.Clear();
+                if (MissionProbe.InMissionScene) _tracked.Clear();
                 return;
             }
             CoopScript.Trace("owned: shots");
@@ -79,16 +79,17 @@ namespace RDR2Coop.Mod
                 if (PED._GET_VEHICLE_DRAFT_HORSE_IS_ATTACHED_TO(h) != 0) continue;
                 // A card table's players stay in our game (each game seats its own; copies would sit on theirs), unless they fight.
                 if (TableGames.CardPlayer(h) && !PED.IS_PED_IN_COMBAT(h, 0)) continue;
+                bool fighting = IsHostile(h, meH, followers.Values);
                 candidates.Add(new Candidate
                 {
                     Handle = h,
                     Position = CoopScript.ToNet(Peds.Position(h)),
                     MountHandle = PED.IS_PED_ON_MOUNT(h) ? PED.GET_MOUNT(h) : 0,
                     Dead = ENTITY.IS_ENTITY_DEAD(h),
-                    Hostile = MissionCombat.CanFight(IsHostile(h, meH, followers.Values), MissionRoles.Side(h), MissionProbe.StoryMission,
+                    Hostile = MissionCombat.CanFight(fighting, MissionRoles.Side(h), MissionProbe.StoryMission,
                         PED.IS_PED_HUMAN(h) && ENTITY.IS_ENTITY_A_MISSION_ENTITY(h), PED.GET_RELATIONSHIP_BETWEEN_PEDS(h, meH) >= 4),
                     Key = MissionCombat.SendFirst(MissionProbe.StoryMission, MissionRoles.Known(h),
-                        PED.IS_PED_HUMAN(h) && ENTITY.IS_ENTITY_A_MISSION_ENTITY(h), Cutscenes.HostParts.Contains(h))
+                        PED.IS_PED_HUMAN(h) && ENTITY.IS_ENTITY_A_MISSION_ENTITY(h), Cutscenes.HostParts.Contains(h), fighting)
                         || EnrageDetail.Tagged(h),
                 });
             }
@@ -401,7 +402,14 @@ namespace RDR2Coop.Mod
         public void ApplyHit(Hit hit, Puppet shooter)
         {
             int ped = _ids.HandleFor(hit.EntityId);
-            if (!Peds.Exists(ped) || ENTITY.IS_ENTITY_DEAD(ped)) return;
+            if (ped == 0 || !Peds.Exists(ped))
+            {
+                if (_goneHits.Count > 256) _goneHits.Clear();
+                if (_goneHits.Add(hit.EntityId))
+                    CoopScript.Log($"guest hit dropped: entity {hit.EntityId} is not in this world");
+                return;
+            }
+            if (ENTITY.IS_ENTITY_DEAD(ped)) return;
             if (ped == (Game.Player.ActiveHorse?.Handle ?? 0)) return;   // never our own horse
             int damage = hit.Bone == Hit.HeadBone ? Math.Max((int)hit.Damage, 1000) : hit.Damage;
             int me = Game.Player.Character.Handle;
@@ -424,10 +432,20 @@ namespace RDR2Coop.Mod
             if (fists)
             {
                 AUDIO.PLAY_PAIN(ped, 8, 1f, false, false);
-                PED.SET_PED_TO_RAGDOLL(ped, 500, 500, 0, false, false, null);
+                // A tackle's ragdoll was landing before the grapple task, so the
+                // hold logged and never played. The task owns that ped.
+                bool holding = PED.GET_PED_IS_BEING_GRAPPLED(ped) || (ped == _grapplePed && unchecked(Environment.TickCount - _grappleMs) < 1800);
+                if (!holding) PED.SET_PED_TO_RAGDOLL(ped, 500, 500, 0, false, false, null);
             }
             PED.APPLY_DAMAGE_TO_PED(ped, damage, 0, hit.Bone, inflictor);
-            if (hit.Damage == Hit.Kill) ENTITY.SET_ENTITY_HEALTH(ped, 0, inflictor);
+            bool head = hit.Bone == Hit.HeadBone;
+            bool person = PED.IS_PED_HUMAN(ped);
+            if (hit.Damage == Hit.Kill)
+            {
+                ENTITY.SET_ENTITY_HEALTH(ped, 0, inflictor);
+                if (person) { Blood.Spray(ped, head, hit.Weapon, false); Blood.Pool(ped); }
+            }
+            else if (person) Blood.Spray(ped, head, hit.Weapon, false);
             else if (fists && Peds.Exists(ped) && !ENTITY.IS_ENTITY_DEAD(ped) && Peds.Exists(inflictor))
             {
                 PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(ped, false);
@@ -453,12 +471,16 @@ namespace RDR2Coop.Mod
             rel = PED.GET_RELATIONSHIP_BETWEEN_PEDS(ped, me);
             var mapped = MissionRoles.Side(ped);   // the mission map, when it's sure (MissionRoles.cs)
             if (mapped != MissionRole.None) return mapped == MissionRole.Ally && !hostile;
-            return !hostile && (rel <= 2 || PED.IS_PED_GROUP_MEMBER(ped, PLAYER.GET_PLAYER_GROUP(PLAYER.PLAYER_ID()), false))
+            return !hostile && (rel < 2 || PED.IS_PED_GROUP_MEMBER(ped, PLAYER.GET_PLAYER_GROUP(PLAYER.PLAYER_ID()), false))
                    && (PED.IS_PED_HUMAN(ped) || PED._IS_THIS_MODEL_A_HORSE(ENTITY.GET_ENTITY_MODEL(ped)));
         }
 
         // What happened to a guest's hit in a story mission, once per NPC and decision.
         readonly Dictionary<int, bool> _missionHitLogged = new Dictionary<int, bool>();
+        readonly HashSet<int> _grappleSaid = new HashSet<int>();
+        int _grapplePed;
+        int _grappleMs;
+        readonly HashSet<ushort> _goneHits = new HashSet<ushort>();
         void LogMissionHit(int ped, int rel, bool hostile, bool ally, bool credit)
         {
             if (_missionHitLogged.TryGetValue(ped, out bool was) && was == ally) return;
@@ -513,10 +535,21 @@ namespace RDR2Coop.Mod
             }
             int grappler = actor != null && actor.Exists ? actor.Handle : 0;
             PED.SET_PED_CAN_RAGDOLL(ped, true);
-            PED.SET_PED_TO_RAGDOLL(ped, 2200, 2200, 0, false, false, null);
             if (Peds.Exists(grappler))
+            {
+                var pedAt = ENTITY.GET_ENTITY_COORDS(ped, true, false);
+                if (Peds.Position(grappler).DistanceTo(pedAt) > 2.5f)
+                    ENTITY.SET_ENTITY_COORDS(grappler, pedAt.X, pedAt.Y, pedAt.Z, false, false, false, false);
+                bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+                if (!hold) TASK.CLEAR_PED_TASKS_IMMEDIATELY(ped, false, true);
                 TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(grappler, ped, MISC.GET_HASH_KEY("AR_GRAPPLE_FRONT_FROM_FRONT"), 0.2f, 0f, false, 0);
-            CoopScript.Log($"mission combat: grapple on {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
+                _grapplePed = ped;
+                _grappleMs = Environment.TickCount;
+            }
+            else PED.SET_PED_TO_RAGDOLL(ped, 2200, 2200, 0, false, false, null);
+            if (_grappleSaid.Count > 256) _grappleSaid.Clear();
+            if (_grappleSaid.Add(ped))
+                CoopScript.Log($"mission combat: grapple on {ENTITY.GET_ENTITY_MODEL(ped):X8} for a guest");
         }
 
         // Stealth: our mission's scripts only watch for us, so when one of our

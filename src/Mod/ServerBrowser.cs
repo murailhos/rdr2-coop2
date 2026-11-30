@@ -31,6 +31,11 @@ namespace RDR2Coop.Mod
     sealed class ServerBrowser
     {
         public static readonly List<MenuExtra> Extras = new List<MenuExtra>();
+        public static string LastJoined;
+        public static string RejoinPassword, RejoinWhere;
+        public static int RejoinUntil;
+        static bool _fontSaid;
+        Room _quick;
         public static Func<string> Status;   // one line under the title: connected or not, who's here, whose world this is
         const string Session = "Session", Games = "Games";
 
@@ -80,6 +85,12 @@ namespace RDR2Coop.Mod
             _mode = Mode.List;
             _filter = "";
             _tab = 0;
+            if (!_fontSaid && Visuals.GameFont)
+            {
+                _fontSaid = true;
+                CoopScript.Say("Co-op: if this menu is blank, set GameFont=False");
+                CoopScript.Log("menu font: if the panel has no words, set GameFont=False");
+            }
             Refresh();
         }
 
@@ -118,7 +129,8 @@ namespace RDR2Coop.Mod
                     catch (Exception e) { note = "Online list unavailable: " + e.Message; CoopScript.Log("browser online: " + e.Message); }
                 }
                 else note = "Online list is off (ListServer= in RDR2Coop.ini).";
-                rooms = rooms.Where(r => !_isOwn(r)).ToList();
+                long now = RoomList.Now();
+                rooms = rooms.Where(r => !_isOwn(r) && !RoomList.HeartbeatGone(r, now)).ToList();
                 _message = note ?? (rooms.Count == 0 ? "No games found. R looks again." : null);
                 _rooms = actions.Concat(rooms).ToList();
             }) { IsBackground = true, Name = "RDR2Coop.Browser" }.Start();
@@ -149,7 +161,9 @@ namespace RDR2Coop.Mod
                     if (room.Extra >= 0) { Close(); if (room.Extra < Extras.Count) Extras[room.Extra].Act(); return true; }
                     if (room.Update) { _update(); return true; }
                     if (!room.HostHere && room.Version != Protocol.Version) { _message = $"'{room.Name}' runs another co-op version (protocol {room.Version}, yours {Protocol.Version})."; return true; }
-                    if (!room.HostHere && room.Players >= room.Max) { _message = $"'{room.Name}' is full."; return true; }
+                    if (RoomList.Full(room)) { _message = $"'{room.Name}' is full."; return true; }
+                    if (RoomList.FreshEmpty(room, RoomList.Now())) { _message = $"'{room.Name}' has no one in it."; return true; }
+                    if (RejoinOf(room)) { _quick = room; return true; }
                     _picked = room;
                     _mode = Mode.Password;
                     _keyboardSince = Environment.TickCount;
@@ -161,9 +175,21 @@ namespace RDR2Coop.Mod
         }
 
         // Every tick while open. A room to join (and its password) once picked, else null.
+        public static bool RejoinOf(Room room) =>
+            room != null && !room.HostHere && !string.IsNullOrEmpty(RejoinPassword) && RejoinWhere == room.Address + ":" + room.Port
+            && unchecked(Environment.TickCount - RejoinUntil) < 0;
+
         public Room Tick(string fallbackPassword, out string password)
         {
             password = null;
+            if (_quick != null)
+            {
+                var room = _quick;
+                _quick = null;
+                password = RejoinPassword;
+                _mode = Mode.Closed;
+                return room;
+            }
             if (_mode == Mode.List)
             {
                 PAD.DISABLE_ALL_CONTROL_ACTIONS(0);
@@ -220,7 +246,7 @@ namespace RDR2Coop.Mod
             else if (status == 3 && Environment.TickCount - _keyboardSince > 1000) { _message = "The game's keyboard didn't open."; _mode = Mode.List; }
         }
 
-        List<Room> Shown() => RoomList.Filter(_rooms ?? new List<Room>(), _filter);
+        List<Room> Shown() => RoomList.Order(RoomList.Filter(_rooms ?? new List<Room>(), _filter), _filter.Length == 0 ? LastJoined : null);
 
         // The menu's tabs, left to right; each row sits in the one SectionOf names.
         // (27 Oct: no "Play together" tab: the mod's own mini-games are gone from the menu; future ones are the game's own,
@@ -335,6 +361,8 @@ namespace RDR2Coop.Mod
             {
                 if (_filter.Length > 0) notes.Add($"Showing names with \"{_filter}\". Press F to change it.");
                 if (_message != null) notes.Add(_message);
+                if (rooms.Any(r => !r.HostHere && !r.Party && !r.Update && r.Extra < 0))
+                    notes.Add("Friend not listed: Public, same password, same mod version.");
             }
             if (rows.Count == 0 && notes.Count == 0) notes.Add(Tabs[_tab] == Session ? "Nothing to do here right now." : "Nothing here yet.");
             foreach (var n in notes) { Ui.TextAt(n, X0 + Pad + 14f, ly, 0.32f, Dim, Ui.BodyFont); ly += RowH; }
@@ -397,14 +425,15 @@ namespace RDR2Coop.Mod
             }
             string where = r.Lan ? "on your home network" : "online";
             string can = r.Version != Protocol.Version ? $"It runs another co-op version (protocol {r.Version}, yours {Protocol.Version}): you can't join it."
-                       : r.Players >= r.Max ? "It's full right now."
+                       : RoomList.Full(r) ? "It's full right now."
+                       : RoomList.FreshEmpty(r, RoomList.Now()) ? "It has no one in it."
                        : "Enter joins it (you'll be asked for the room's password).";
             return (r.Name.Length > 28 ? r.Name.Substring(0, 26) + "..." : r.Name, $"{r.Players} of {r.Max} players, {where}.\n{can}");
         }
 
         void Row(Room r, bool chosen, float y)
         {
-            bool off = r.Extra < 0 && !r.Update && !r.Party && !r.HostHere && (r.Version != Protocol.Version || r.Players >= r.Max);
+            bool off = r.Extra < 0 && !r.Update && !r.Party && !r.HostHere && (r.Version != Protocol.Version || RoomList.Full(r) || RoomList.FreshEmpty(r, RoomList.Now()));
             float x = X0 + Pad;
             if (chosen) { Ui.Box(x, y - 4f, ListW, RowH - 2f, Chosen); Ui.Box(x, y - 4f, 3f, RowH - 2f, Red); }
             var c = off ? Faint : chosen ? Cream : Text;
@@ -417,7 +446,8 @@ namespace RDR2Coop.Mod
             {
                 Ui.TextAt(r.Name.Length > 34 ? r.Name.Substring(0, 32) + "..." : r.Name, x, y, 0.34f, c, Ui.BodyFont);
                 Ui.TextAt($"{r.Players}/{r.Max}", X0 + Pad + ListW - 150f, y, 0.32f, c, Ui.BodyFont);
-                Ui.TextAt(r.Version != Protocol.Version ? "other version" : r.Players >= r.Max ? "full" : r.Lan ? "home" : "online", X0 + Pad + ListW - 90f, y, 0.30f, Dim, Ui.BodyFont);
+                string badge = r.Version != Protocol.Version ? "other version" : RoomList.Full(r) ? "full" : RoomList.FreshEmpty(r, RoomList.Now()) ? "empty" : r.Lan ? "same network" : "online";
+                Ui.TextAt(badge, X0 + Pad + ListW - 120f, y, 0.28f, Dim, Ui.BodyFont);
             }
         }
 

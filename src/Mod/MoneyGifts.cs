@@ -9,7 +9,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using RDR2Coop.Net;
-using Screen = RDR2.UI.Screen;
 
 namespace RDR2Coop.Mod
 {
@@ -102,6 +101,6 @@ namespace RDR2Coop.Mod
         }
 
         static string Plain(string s) => new string((s ?? "").Where(c => c != '~' && c != '<' && c != '>').ToArray());   // names come from strangers
-        static void Say(string text) { if (!TableGames.Hold(text)) Screen.DisplaySubtitle(text); }
+        static void Say(string text) { CoopScript.Say(text); }
     }
 }

@@ -16,8 +16,6 @@ using System.Linq;
 using RDR2.Native;
 using RDR2Coop.Net;
 using LinkState = RDR2Coop.Net.LinkState;
-using Screen = RDR2.UI.Screen;
-
 namespace RDR2Coop.Mod
 {
     sealed class Contests
@@ -193,8 +191,7 @@ namespace RDR2Coop.Mod
         static void Said(string text) { if (text != null) Say(text); }
         static void Say(string text)   // waits while we play at a card table; names come from strangers: no ~ < >
         {
-            text = new string(text.Where(c => c != '~' && c != '<' && c != '>').ToArray());
-            if (!TableGames.Hold(text)) Screen.DisplaySubtitle(text);
+            CoopScript.Say(new string(text.Where(c => c != '~' && c != '<' && c != '>').ToArray()));
         }
     }
 }

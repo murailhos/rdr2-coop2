@@ -24,6 +24,7 @@ namespace RDR2Coop.Net
     {
         public const int DefaultPort = 27460;
         public const int TimeoutMs = 5000;
+        public const int DisconnectMs = 10000;   // real silence, not our own pause, before we say so and drop
         const int HelloEveryMs = 1000;      // while joining
         const int KeepaliveEveryMs = 2000;  // once in: the server answers with Welcome
         const int StallMs = 1000;           // no Poll for this long: the game isn't ticking
@@ -87,15 +88,17 @@ namespace RDR2Coop.Net
         public void Poll(long nowMs)
         {
             if (State == LinkState.Closed) return;
+            bool woke = _lastPollTick != 0 && unchecked(Environment.TickCount - _lastPollTick) > StallMs;
             _lastPollTick = Environment.TickCount;
-
             while (_inbox.TryDequeue(out var msg))
                 if (msg.from.Equals(_server)) Handle(msg.data, nowMs);
 
             HelloIfDue(State == LinkState.Connected ? KeepaliveEveryMs : HelloEveryMs);
 
-            if (State == LinkState.Connected && nowMs - _lastHeardMs > TimeoutMs)
-                Drop("server not answering", nowMs);
+            // The gap was our pause menu. It is not the host leaving.
+            if (woke && State == LinkState.Connected) _lastHeardMs = nowMs;
+            if (State == LinkState.Connected && nowMs - _lastHeardMs > DisconnectMs)
+                Drop("disconnected", nowMs);
         }
 
         void HelloIfDue(int everyMs)
@@ -123,7 +126,8 @@ namespace RDR2Coop.Net
             switch ((PacketType)d[4])
             {
                 case PacketType.State: case PacketType.World: case PacketType.Challenge: return false;
-                case PacketType.Hit: return d.Length >= 13 && (d[11] | d[12]) != 0;   // EntityId after magic, type, from, to, seq: 0 = us
+                case PacketType.Hit: return d.Length >= 13 && (d[11] | d[12]) != 0;   // EntityId after magic, type, from, to, seq: 0 = us. A shot at our stand-in does not wait out the pause.
+                case PacketType.Notice: return d.Length < 8 || d[7] != (byte)NoticeKind.Explosion;   // an explosion from the pause is not played back
                 default: return true;
             }
         }

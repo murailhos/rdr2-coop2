@@ -4,6 +4,161 @@ Servers and players must run the same protocol version; when it changes, update
 the server's relay.py together with the mod.
 
 ## Unreleased
+
+- A spoken line is a conversation event: mission epoch, checkpoint generation, sequence, root, line index, and the tick it started. The subtitle is one field of that event. A guest who already has the line does not play it again. During a story mission, standing still does not drag anyone or restart the mission. A hit that arrived on the wire is not fired again as a second round.
+
+- A shop fade does not move the clock or a door. A cutscene that is already past 3 seconds is not started again. A line this game can speak plays once; otherwise her voice is the frames, not both.
+
+- A partner whose train carriage is missing stands beside the train. A dive is one task and does not end as a ragdoll in the water. A tonic plays once and cores are not copied. Fishing tasks stay out of a story mission, and a story fire does not get a second prop.
+
+- A shop's preview is not sent; the worn clothes go out when the shop closes. A saddle change waits until the scene is over. A horse that flashes an empty model keeps the last one. A train passenger is seated only after that carriage exists.
+
+- An update is not offered inside the host's story, and stable and beta do not switch during a mission. A stand-in with no packet for 2 seconds is hidden, and the next packet puts them at the new point. AppearAs still sends the clothes that are worn.
+
+- F10 waits out a fade and says so, and Insert during a story mission is refused. The first tick after a hold still does not scan. Smart App Control blocking the API dll is one log line.
+
+
+
+- A missing save folder is said once. A revived player is not left under the death fade, and a pause under three minutes does not hand the area to the guest. A sitter with no seat stands on the ground.
+
+
+
+- A speed mod is only noted, after the real pace stays over a gallop, and the other horse steps up a gait. A 60 second parley is a menu row. A guest already in their own mission is not taken into the host's story, and a spot that will not load leaves them where they are.
+
+
+- A room of 4 is full. A paused host reads as paused. enRage is marked
+  optional. A second F10 during a call cancels it.
+- A tackle plays the grapple hold instead of a ragdoll that lands first.
+  The Games tab says when a friend is not listed. A second join during a
+  call does not open another socket.
+- The speech tap stays up until the mission-complete card is sent. A name
+  under that card is skipped. Saloon blanks clear once the mission is over.
+- A mount of 0, or a model that is not a ped, does not spawn a horse.
+  The ride-double grace timer clears when the passenger gets off. The rear
+  seat is not checked during a hold.
+- A passenger behind a stand-in is not given the rider's aim. A horse that
+  fails to spawn is logged once and tried again. After a scene, an unmounted
+  state gets off the saddle.
+- After a cutscene, a gang member's name can come back. A stranger stays
+  blank until the mission ends. A waiting horse is not deleted during the scene.
+- The host does not set a prompt name during the checkpoint hold. A name
+  that is only spaces is not drawn. Partner blip names drop markup.
+- A guest hit on an id this world no longer has is dropped and logged once.
+  Name tags stay off while the screen fades in. Plates are not drawn on a
+  horse or on mission cast.
+- One missing world packet keeps the ped. The next packet that also lacks
+  it removes the copy. A fight snap uses the snapshot point. Hostiles are
+  sent before townsfolk. An animal that is not a horse is not given a weapon.
+- A struck ragdoll does not play over a grapple. Letting go of aim on
+  horseback clears that aim task. One blood pack is applied per ped per tick.
+- An ignore relationship does not block a tackle on a stranger. A horse
+  cannot be tackled. The host logs one grapple line per ped. A weapon that
+  is still loading is named again after five seconds and is not removed.
+- A mission-complete card waits out a cutscene instead of expiring under it.
+  The downed-state fight check stays off the settle. A copy with a gun is not
+  given a fistfight task.
+- A downed or dead rider still ends a ride-double at once. Aiming at your
+  own horse sends a point along the camera. A guest does not mark their own
+  saloon script as the shared mission.
+- A cutscene origin of 0,0,0 keeps the scene's own place. Bottles, coins
+  and chairs are not given a player ped, and a horse part is not the saddle
+  horse unless the notice names that id.
+- Subtitles stay off a playing cutscene. A scene that fails to load is
+  logged once, and it is not created again until the host is back at the start.
+- A one-to-four frame silence clears the speech-live flag. Mouths do
+  not touch a face while that flag is down. A caption that is only NULL
+  is not drawn. Greets and whistles stay off a cutscene.
+- Mission money is not shared during a cutscene. A guest's route pins
+  come off when her mission ends. A copy that stands back up loses the
+  corpse blood. Speech keeps sending through the settle, so CatchUp does
+  not skip a hole that was already sent.
+- The five seconds after a cutscene skip the prompt read, the mission
+  map, and the owned-area scan. A stuck objective line is logged once.
+- An empty yellow read is kept for at most eight tries unless the line
+  names Lenny. The mission-complete line is sent again once, five seconds
+  later. Finish clears the fail card. Subtitles drop ~ < > before they draw.
+- Find Lenny does not keep the Valentine door pin. A fail card says
+  WAIT FOR THE HOST, a checkpoint says RELOADING TOGETHER, and the
+  complete card is cleared while that fail card is up. Both skip a letterbox.
+- A synced head hit plays on both games: the wound pack, and a 0-damage
+  round into the head so HeadBleed V2's gore runs on the host and on
+  players. Allies, quiet ticks, and melee stay off that round.
+- A ped already fighting is sent before extra townsfolk, still inside the
+  96-ped cap. A partner who is aiming on foot is brought up to their spot
+  before the aim, so the gun raise is not skipped for being behind.
+- A join that gets no answer in 15 seconds says so, with the address it
+  called. Chapter 1 does not pull a second player into the snow. An empty
+  objective read keeps the last pins and says once that her game has no
+  marker yet. A guest death is logged as theirs. The cutscene card names
+  her and says you join when it ends.
+- The same cutscene gate covers chat, spectate, duels, hunts, races,
+  downed lines, activities, and enRage notices.
+- Co-op subtitles from law, contests, tables, pings, gifts, emotes,
+  poker, the mission party, and the mission assist go through the same
+  cutscene gate as the other toasts.
+- A story script that stays stopped, with the player alive and the fail
+  camera off, shares the mission-complete card. The stop frame only
+  starts a four-second wait. If the script comes back, it is still a
+  checkpoint. The fail card stays off a letterbox.
+- A stand-in's gun is no longer taken away when the hand read lags, so
+  the M1899 stays in the hand, with ammo, and is forced visible. A
+  mounted partner aims from the saddle while the horse keeps steering.
+  A tackle grapples before any ragdoll, holds the copy still for the
+  animation, and the other screen puts the owner's stand-in into the
+  same hold. An unarmed fight sets empty hands before the combat task.
+  A hit that already landed sprays blood, and a kill leaves a pool.
+  Neither runs during the checkpoint settle.
+- The party list, scoreboard, and chat panel stay off a letterboxed
+  cutscene. The guest's own mission probe is not in that scene, so the
+  host-scene check alone left them up.
+- The time scale is put back to normal at the end of the tick, after the
+  mission has slowed the brawl. A thrown weapon left in a stand-in's hand
+  is taken off before the hatchet or pistol they actually hold, and the
+  in-hand weapon is read the same way we send ours. Drunk level is logged
+  once when it changes.
+- A cutscene that starts during the checkpoint settle is announced from
+  the label global, at the start, with no part query. Speech keeps
+  sending through that settle, and a hole longer than four frames is
+  skipped instead of counted as silence. enRage name plates stay off
+  during a story mission, and a ride-double seat waits two and a half
+  seconds before trusting one "not mounted" state.
+- The guest mission chip names the host. The mission-complete card waits
+  out a letterbox. A far partner pin keeps the mission modifier and does
+  not move during a cutscene or a checkpoint settle. A ride-double seat
+  is not dropped in its first second because the carry flag flickered,
+  and those toasts use the same cutscene gate as the other co-op lines.
+- Guest subtitles stay down while her speakers are in a hole, and a bare
+  hash is not drawn as a line. Co-op toasts and the yellow-route rebuild
+  stay off a letterboxed cutscene. A partner's blip takes the mission
+  modifier once the settle hold is over.
+- The tick that ended the post-checkpoint quiet was the one that closed
+  the host, on Find Lenny becoming Go to Lenny. Entity calls now stay off
+  for two minutes after a checkpoint, and for another minute and a half
+  when that sentence changes. The card still updates. Find Lenny is not
+  shown before Go to Lenny, and a later line does not walk the card
+  backwards. Lenny's pin goes out with a search radius and a yellow route.
+- A cutscene keeps the mission card and the ambient name tags off the
+  letterbox. Arthur and Lenny's parts are named as themselves. Mouths move
+  only while a speech frame is actually playing. During "Mount your horse"
+  the guest's mount key is their own horse.
+- A story cutscene notice that went quiet for the checkpoint hold was
+  arriving again with the clock already minutes in, and the guest built
+  the scene a second time (SAL1_INT three times, MCS1 and MCS3 twice).
+  An existing scene waits through that hold, and a label already started
+  is not built again unless the host is back at the beginning. The hold
+  still resends the last player state, so the guest does not become the
+  area owner while the host's tick is quiet.
+- Arthur's drunk level goes out with the player state. The guest's own
+  ped, and the host's stand-in, get the same drunkness. Older packets
+  stay sober.
+- "Find Lenny in the saloon" keeps the last yellow zone when a read comes
+  back empty. It is not the ride to the Valentine door. The objective
+  sentence is read again once the 20 s quiet ends, so the line can move
+  on while entity questions are still held.
+- After a checkpoint moves, entity questions, the mission map, the yellow
+  blip scan, the owned-area scan, and the host-world read stay off for a
+  minute. The first full tick after MCS4's checkpoint burst (prompts,
+  then the mission map) was the one that closed the host.
 - Arriving at a story objective (the saloon door) advances the checkpoint
   while the script keeps running. The 4 s hold ended and her last line was
   the mission prompts scan: that closed her. The tick now stays quiet for

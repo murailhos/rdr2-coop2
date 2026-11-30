@@ -43,6 +43,7 @@ namespace RDR2Coop.Net
         Ragdoll = 64,
         Diving = 128,      // a dive: into water, or the sprinting dive (0.9.0-beta.8.4; older versions ignore it)
         Evading = 256,     // diving out of the way of a horse, wagon or train
+        Cover = 512,       // in cover: one enter and one leave, not a walk through the wall
     }
 
     [Flags]
@@ -176,6 +177,8 @@ namespace RDR2Coop.Net
         public byte VehicleOwner; // whose world VehicleId is in (bubbles: every game has its own vehicles), 0 = the area owner's as before
         // Sent after VehicleOwner. 0 = an older packet (no honor line). Otherwise HonorTag.Pack.
         public byte Honor;
+        // Sent after Honor. 0 = sober, or an older packet. 255 = as drunk as the story gets.
+        public byte Drunk;
 
         public bool Mounted => (Flags & StateFlags.Mounted) != 0;
         public bool Dead => (Flags & StateFlags.Dead) != 0;
@@ -602,6 +605,7 @@ namespace RDR2Coop.Net
             w.Write(s.RidingWith);
             w.Write(s.VehicleOwner);
             w.Write(s.Honor);
+            w.Write(s.Drunk);
         }
 
         static PlayerState ReadState(BinaryReader r)
@@ -637,6 +641,7 @@ namespace RDR2Coop.Net
                 s.RidingWith = r.ReadByte();
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.VehicleOwner = r.ReadByte();   // absent before 0.9.0-beta.9
                 if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.Honor = r.ReadByte();         // absent before the honor line
+                if (r.BaseStream.Length - r.BaseStream.Position >= 1) s.Drunk = r.ReadByte();         // absent before the drunk byte
             }
             return s;
         }

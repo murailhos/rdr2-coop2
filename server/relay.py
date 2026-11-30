@@ -213,7 +213,7 @@ class Relay:
         role = HOST if take_host else GUEST
         p = Player(self.free_id(), addr, name, role, prefer_host, now)
         self.players[addr] = p
-        self.log(f"{name} joined as {'host' if role == HOST else 'guest'} (id {p.id}) from {addr[0]}, mod {build or 'older than 0.9.0-beta.7'}")
+        self.log(f"{name} joined as {'host' if role == HOST else 'guest'} (id {p.id}) from {addr[0]}, room {self.name}, mod {build or 'older than 0.9.0-beta.7'}")
         return [(self.welcome(p), addr)] + self.to_all(self.roster_packet())
 
     def welcome(self, p):

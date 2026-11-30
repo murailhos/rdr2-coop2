@@ -26,7 +26,7 @@ namespace RDR2Coop.Mod
         }
 
         // Once Weapon is filled in.
-        public static unsafe void Capture(ref PlayerState s)
+        public static unsafe void Capture(ref PlayerState s, int ownMount = 0)
         {
             if (!Visuals.Aiming) return;
             s.Shots = _shots;
@@ -37,7 +37,8 @@ namespace RDR2Coop.Mod
             s.Pose |= PoseFlags.Aiming;
             int target = 0;
             bool on = locked ? PLAYER.GET_PLAYER_TARGET_ENTITY(player, &target) : PLAYER.GET_ENTITY_PLAYER_IS_FREE_AIMING_AT(player, &target);
-            s.AimAt = on && Peds.Exists(target) ? CoopScript.ToNet(Peds.Position(target))
+            bool ownHorse = ownMount != 0 && target == ownMount;
+            s.AimAt = on && Peds.Exists(target) && !ownHorse ? CoopScript.ToNet(Peds.Position(target))
                     : Aim.Along(CoopScript.ToNet(CAM.GET_GAMEPLAY_CAM_COORD()), CoopScript.ToNet(CAM.GET_GAMEPLAY_CAM_ROT(2)));
             // The "target" can be our own horse or wagon (aiming from the saddle or a seat): that's a point on
             // ourselves, which partners' games refuse ("the aim point is on the stand-in"). Aim along the camera then.
@@ -66,18 +67,24 @@ namespace RDR2Coop.Mod
         {
             if (now - _seenMs > 250) Stop(ref lastTaskMs);   // it rode, sat or lay down meanwhile: start afresh
             _seenMs = now;
+            if (Activities.RodHash != 0 && s.Weapon == Activities.RodHash) return Stop(ref lastTaskMs);   // fishing is not a fight
             if (!Visuals.Aiming || (s.Pose & PoseFlags.Aiming) == 0 || s.Weapon == 0) return Stop(ref lastTaskMs);
             if (now < _nextMs) return _aiming;
             _nextMs = now + Peds.RetaskEveryMs;
 
             var from = CoopScript.ToNet(Peds.Position(ped));
             float gap = Vec3.Distance(from, s.Position);
+            if (gap > Peds.TeleportDistance)
+            {
+                ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, CoopScript.ToGame(s.Position), s.Heading, false, false, false);
+                from = s.Position;
+            }
             uint held = Peds.CurrentWeapon(ped);   // what ShowWeapon gave it (checked), not the hash off the wire
             // Far behind: Steer catches it up first. Guns and bows only, not a lasso or dynamite.
             // Whatever gun the stand-in ended up holding aims (the game sometimes keeps the previous one in hand for a
             // while after a weapon change, or hands out a base model for a unique variant); only no gun at all stops it.
             if (held != s.Weapon && held != _mismatchLogged) { _mismatchLogged = held; CoopScript.Log($"aiming with the stand-in's {held:X8} while they hold {s.Weapon:X8}"); }
-            string why = gap > Peds.TeleportDistance ? "the stand-in is far behind" : Vec3.Distance(from, s.AimAt) < 1f ? "the aim point is on the stand-in"
+            string why = Vec3.Distance(from, s.AimAt) < 1f ? "the aim point is on the stand-in"
                        : held == 0 || !(WEAPON.IS_WEAPON_A_GUN(held) || WEAPON.IS_WEAPON_BOW(held)) ? $"the stand-in holds {held:X8}, not a gun or bow" : null;
             if (why != null)
             {
@@ -105,6 +112,30 @@ namespace RDR2Coop.Mod
             return true;
         }
 
+        // Horseback: the horse keeps its steer. The rider only aims when the
+        // point is not on the horse itself.
+        public void Mounted(int ped, PlayerState s, long now)
+        {
+            bool aim = Visuals.Aiming && (s.Pose & PoseFlags.Aiming) != 0 && s.Weapon != 0;
+            if (!aim)
+            {
+                if (_horseAim)
+                {
+                    _horseAim = false;
+                    TASK.CLEAR_PED_TASKS(ped, false, false);
+                }
+                return;
+            }
+            if (now < _nextMs) return;
+            uint held = Peds.CurrentWeapon(ped);
+            if (held == 0 || !(WEAPON.IS_WEAPON_A_GUN(held) || WEAPON.IS_WEAPON_BOW(held))) return;
+            if (Vec3.Distance(CoopScript.ToNet(Peds.Position(ped)), s.AimAt) < 1.5f) return;
+            _nextMs = now + Peds.RetaskEveryMs;
+            TASK.TASK_AIM_GUN_AT_COORD(ped, s.AimAt.X, s.AimAt.Y, s.AimAt.Z, -1, false, false);
+            _horseAim = true;
+        }
+
+        bool _horseAim;
         uint _whyLogged, _mismatchLogged;
 
         bool Stop(ref long lastTaskMs)

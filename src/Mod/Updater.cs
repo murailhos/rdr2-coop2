@@ -175,7 +175,11 @@ namespace RDR2Coop.Mod
             : "The fixes beta: the stable version plus the next version's small fixes, early, without the beta's big new things. It updates itself to the next stable. Signed by the mod, your settings stay. Press Insert after.";
 
         /// <summary>The menu's switch between stable and the fixes beta.</summary>
-        public void SwitchRc() => Install(_rc, "switch");
+        public void SwitchRc()
+        {
+            if (MissionProbe.StoryMission) { CoopScript.Log("update: not switching during a story mission"); return; }
+            Install(_rc, "switch");
+        }
 
         // Whether the release wants a newer RDR2Coop.Api than the one installed (the mod alone can't be swapped in then).
         static bool NeedsZip(string latest)
@@ -191,7 +195,11 @@ namespace RDR2Coop.Mod
         public void Begin() => Install(_available, "update");
 
         /// <summary>The menu's switch to the other channel.</summary>
-        public void Switch() => Install(_other, "switch");
+        public void Switch()
+        {
+            if (MissionProbe.StoryMission) { CoopScript.Log("update: not switching during a story mission"); return; }
+            Install(_other, "switch");
+        }
 
         void Install(string v, string what)
         {
@@ -216,6 +224,13 @@ namespace RDR2Coop.Mod
                         return;
                     }
 #endif
+                    if (_dll.IndexOf("scripts\\scripts", StringComparison.OrdinalIgnoreCase) >= 0
+                        || _dll.IndexOf("scripts/scripts", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        _note = "Co-op update refused: that path is scripts\\scripts";
+                        CoopScript.Log("update: refused, the dll path is scripts\\scripts");
+                        return;
+                    }
                     File.WriteAllBytes(_dll + ".new", dll);
                     File.Copy(_dll + ".new", _dll, true);
                     File.Delete(_dll + ".new");

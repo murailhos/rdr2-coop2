@@ -30,6 +30,8 @@ namespace RDR2Coop.Mod
             if (PED.IS_PED_FALLING(ped)) f |= PoseFlags.Falling;
             if (PED.IS_PED_RAGDOLL(ped)) f |= PoseFlags.Ragdoll;
             if (PED.IS_PED_DIVING(ped)) f |= PoseFlags.Diving;
+            if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
+                && PED.IS_PED_IN_COVER(ped, false, false)) f |= PoseFlags.Cover;
             int from = 0;
             if (PED.IS_PED_EVASIVE_DIVING(ped, &from)) f |= PoseFlags.Evading;
             LogDive(f);
@@ -90,7 +92,11 @@ namespace RDR2Coop.Mod
             bool near = (s.Pose & Moves) != 0 && Peds.Position(ped).DistanceTo(them) < 3f;   // only read while they make a move
             var step = _moves.Update(s.Pose, near, now);
             if ((step & StanceStep.Jump) != 0) TASK.TASK_JUMP(ped, true);
-            if ((step & StanceStep.Dive) != 0) { TASK.TASK_JUMP(ped, true); _diveCheckAt = now + 300; _diveKind = "a dive"; }   // a leap from where it runs: off the edge into the water, or forward
+            if ((step & StanceStep.Dive) != 0) { step &= ~StanceStep.Ragdoll; TASK.TASK_JUMP(ped, true); _diveCheckAt = now + 300; _diveKind = "a dive"; }   // one dive: a miss is not a ragdoll
+            int cover = _moves.TakeCover();
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+            if (!hold && cover > 0) AICOVERPOINT.TASK_ENTER_COVER(ped);
+            if (!hold && cover < 0) AICOVERPOINT.TASK_EXIT_COVER(ped);
             if ((step & StanceStep.Evade) != 0)
             {
                 int threat = Threat(ped);
@@ -105,7 +111,8 @@ namespace RDR2Coop.Mod
                     CoopScript.Log($"a stand-in's {_diveKind}: diving {PED.IS_PED_DIVING(ped)}, jumping {PED.IS_PED_JUMPING(ped)}, ragdoll {PED.IS_PED_RAGDOLL(ped)}");
             }
             if ((step & StanceStep.Climb) != 0) TASK.TASK_CLIMB(ped, true);   // climbs or vaults the nearest thing: what they climbed
-            if ((step & StanceStep.Ragdoll) != 0) PED.SET_PED_TO_RAGDOLL(ped, 1000, StanceTracker.RagdollMs, 0, false, false, null);
+            if ((step & StanceStep.Ragdoll) != 0 && (s.Pose & (PoseFlags.Diving | PoseFlags.Evading | PoseFlags.Swimming)) == 0)
+                PED.SET_PED_TO_RAGDOLL(ped, 1000, StanceTracker.RagdollMs, 0, false, false, null);
             // Still below the wall they climbed, or up where they jumped or fell from: put it beside them.
             if ((step & StanceStep.CheckLevel) != 0 && StanceTracker.OffLevel(CoopScript.ToNet(Peds.Position(ped)), s.Position))
                 ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, them, s.Heading, false, false, false);

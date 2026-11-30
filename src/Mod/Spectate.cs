@@ -15,7 +15,6 @@ using System.Windows.Forms;
 using RDR2;
 using RDR2.Native;
 using RDR2Coop.Net;
-using Screen = RDR2.UI.Screen;
 
 namespace RDR2Coop.Mod
 {
@@ -30,7 +29,7 @@ namespace RDR2Coop.Mod
         byte _who;          // whose stand-in that is
         string _whoName = "";   // kept: once they've left, the roster no longer has it
         float _width;
-        bool _can, _next, _stop;   // keys and the menu only set these: the tick does the work
+        bool _can, _next, _stop, _sceneSaid;   // keys and the menu only set these: the tick does the work
         long _checkedMs;
         List<(string text, Color color)> _line;
 
@@ -50,7 +49,14 @@ namespace RDR2Coop.Mod
         // puppetOf: a partner's stand-in handle, 0 when there's none (too far, or not spawned yet).
         public void Tick(bool downOrDead, ServerLink link, Func<byte, int> puppetOf, long now)
         {
-            _can = Extras.Spectate && downOrDead && !MissionProbe.InMissionScene && !MissionProbe.StoryMission && !Activities.Busy;
+            bool scene = MissionProbe.InMissionScene || Cutscenes.Playing;
+            if (downOrDead && scene)
+            {
+                if (!_sceneSaid) { _sceneSaid = true; CoopScript.Say("Co-op: can't watch during a story scene"); }
+                _next = _stop = false; _can = false; MenuLabel = null; Stop(); return;
+            }
+            _sceneSaid = false;
+            _can = Extras.Spectate && downOrDead && !Activities.Busy;
             if (!_can) { _next = _stop = false; MenuLabel = null; Stop(); return; }
             if (Watching) foreach (uint input in Pause) PAD.DISABLE_CONTROL_ACTION(0, input, false);   // this frame too when Esc stops it
             if (_stop) { _stop = false; Stop(); }
@@ -61,7 +67,7 @@ namespace RDR2Coop.Mod
                 if (Watching)
                 {
                     int ped = puppetOf(_who);
-                    if (ped == 0) { Screen.DisplaySubtitle($"Co-op: {_whoName} is out of sight"); Stop(); }
+                    if (ped == 0) { CoopScript.Say($"Co-op: {_whoName} is out of sight"); Stop(); }
                     else if (ped != _ped) Watch(ped);   // their stand-in was made again (another model)
                 }
                 byte id = Watching ? _who : Pick(link, puppetOf, out _);
@@ -82,8 +88,8 @@ namespace RDR2Coop.Mod
         void Switch(ServerLink link, Func<byte, int> puppetOf)
         {
             byte id = Pick(link, puppetOf, out bool near);
-            if (id == 0) { Screen.DisplaySubtitle("Co-op: nobody to watch"); return; }
-            if (!near) { Screen.DisplaySubtitle($"Co-op: {link.NameOf(id)} is too far to watch"); return; }
+            if (id == 0) { CoopScript.Say("Co-op: nobody to watch"); return; }
+            if (!near) { CoopScript.Say($"Co-op: {link.NameOf(id)} is too far to watch"); return; }
             if (id == _who && Watching) return;
             _who = id;
             Watch(puppetOf(id));

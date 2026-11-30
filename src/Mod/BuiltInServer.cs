@@ -70,7 +70,7 @@ namespace RDR2Coop.Mod
                     if (_listServer != null && !(_upnp != null && Shared(_upnp.PublicIp)))   // a shared (CGNAT) address can't be joined: not listed (OpenPort said why)
                     {
                         string err = RoomList.Announce(_listServer, _roomName, _port, _host.PlayerCount, 4, _upnp?.PublicIp, out string listedAs);
-                        if (listedAs != null) ListedAs = listedAs;
+                        if (listedAs != null) { ListedAs = listedAs; Status = "join " + listedAs; }
                         if (err != null && err != lastError) Note("Co-op: your room couldn't be listed online: " + err);
                         else if (err == null && lastError != null) CoopScript.Log("listed online as '" + _roomName + "'");
                         lastError = err;
@@ -96,14 +96,14 @@ namespace RDR2Coop.Mod
             if (err != null)
             {
                 Status += ", UPnP refused";
-                Note($"Co-op server running. The router refused to open UDP {_port} ({err}): forward it to {u.LocalIp} by hand.");
+                Note($"Co-op server running. The router refused to open UDP {_port} ({err}): forward it to {Label(u.LocalIp)} by hand.");
                 return;
             }
             _upnp = u;
             if (Shared(u.PublicIp))
             {
-                Status += $", port open but {u.PublicIp} is shared";
-                Note($"Co-op server running, but your internet address ({u.PublicIp}) is shared by your provider (CGNAT), so friends can't reach it and it isn't listed online. Start a free dedicated server in the Discord's #find-a-partner, or use Tailscale or ZeroTier.");
+                Status += $", {u.PublicIp} is private (CGNAT). UPnP did not open the port";
+                Note($"Co-op: your public address ({u.PublicIp}) is private (CGNAT). UPnP did not open the port, so friends on another network can't reach this PC.");
             }
             else
             {
@@ -111,6 +111,8 @@ namespace RDR2Coop.Mod
                 Note($"Co-op server open to the internet: friends join {u.PublicIp} port {_port}");
             }
         }
+
+        static string Label(string ip) => Upnp.Virtual(ip) ? ip + " (virtual)" : ip;
 
         static bool Shared(string ip)
         {

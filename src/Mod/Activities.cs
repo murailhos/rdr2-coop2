@@ -10,9 +10,9 @@
 // both come to OnNotice (through TableGames, which seats them).
 using System.Collections.Generic;
 using System.Linq;
+using RDR2;
 using RDR2.Native;
 using RDR2Coop.Net;
-using Screen = RDR2.UI.Screen;
 
 namespace RDR2Coop.Mod
 {
@@ -47,6 +47,14 @@ namespace RDR2Coop.Mod
         static readonly RodShots Rod = new RodShots();
         static long _lastCheckMs = -CheckEveryMs;
         static readonly Dictionary<byte, BlastGate> Gates = new Dictionary<byte, BlastGate>();   // partners' notices, 5 a second at most
+        static readonly Dictionary<byte, string> Partner = new Dictionary<byte, string>();
+        static readonly Dictionary<int, Fish> FishShown = new Dictionary<int, Fish>();
+        static uint _cast, _wait, _catch, _fireProp, _fireSit;
+        struct Fish { public int Phase; public long Ms; }
+
+        public static bool PartnerFishing(byte id) => Partner.TryGetValue(id, out var d) && d == "is fishing";
+
+        public static uint RodHash => _rod;
 
         // We're in one of them, or at a card table (the game's own or one of the mod's): co-op leaves our game alone.
         public static bool Busy => State.Doing.Length > 0 || TableGames.Busy || Tables.Seated;
@@ -66,6 +74,11 @@ namespace RDR2Coop.Mod
             string seen = "";
             foreach (var (hash, doing) in _scripts)
                 if (Running(hash)) { seen = doing; break; }
+            if (seen == "is fishing" && MissionProbe.StoryMission)
+            {
+                seen = "";
+                if (State.Doing == "is fishing") { State.End(); link.SendNotice(Protocol.Broadcast, NoticeKind.Activity, ""); return; }
+            }
             // The barber's script runs all the while you're near the shop: in its chair a script camera shows you.
             if (seen.Length == 0 && Running(_barber) && !CAM.IS_GAMEPLAY_CAM_RENDERING()
                 && TASK.DOES_SCENARIO_OF_TYPE_EXIST_IN_AREA_HASH(Peds.Position(PLAYER.PLAYER_PED_ID()), _barberSeat, 2f, false))
@@ -85,10 +98,11 @@ namespace RDR2Coop.Mod
             // Games send one when it changes: a flood (a modified game) never reaches the log or the screen.
             if (!Gates.TryGetValue(from, out var gate)) Gates[from] = gate = new BlastGate();
             if (!gate.Allow(now)) return;
-            string doing = ActivityText.Of(text);
+            Partner[from] = ActivityText.Of(text);
+            string doing = Partner[from];
             CoopScript.Log(doing.Length > 0 ? $"{name} {doing}" : $"{name}'s activity is over");
             string line = $"Co-op: {ActivityText.Clean(name)} {doing}";
-            if (doing.Length > 0 && !TableGames.Hold(line)) Screen.DisplaySubtitle(line);   // waits while we play at a card table
+            if (doing.Length > 0) CoopScript.Say(line);   // off a letterbox; waits at a card table
         }
 
         // The last word on our state before it goes out.
@@ -98,6 +112,51 @@ namespace RDR2Coop.Mod
             Rod.Apply(ref s, _rod != 0 && s.Weapon == _rod);
             // Into the bath, into a seat: an activity's fades aren't a mission's, so the party isn't blacked out.
             if (Busy) s.Flags &= ~StateFlags.ScreenFaded;
+        }
+
+        // Cast, then wait, then catch. A fish prop only when they are carrying one. Not during a hold.
+        public static void ShowFishing(Puppet puppet, PlayerState s, long now)
+        {
+            if (MissionProbe.StoryMission || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return;
+            int ped = puppet.Handle;
+            if (!Peds.Exists(ped)) return;
+            if (_cast == 0)
+            {
+                _cast = MISC.GET_HASH_KEY("WORLD_HUMAN_STAND_FISHING");
+                _wait = MISC.GET_HASH_KEY("WORLD_HUMAN_STAND_FISHING_MALE_A");
+                _catch = MISC.GET_HASH_KEY("WORLD_HUMAN_CROUCH_INSPECT");
+            }
+            if (!FishShown.TryGetValue(ped, out var fish)) fish = new Fish();
+            int phase = s.Carrying != 0 ? 3 : fish.Phase == 0 ? 1 : fish.Phase == 1 && now - fish.Ms > 2000 ? 2 : fish.Phase;
+            if (phase != fish.Phase)
+            {
+                uint scenario = phase == 3 ? _catch : phase == 2 ? _wait : _cast;
+                TASK.TASK_START_SCENARIO_IN_PLACE_HASH(ped, scenario, 0, true, 0, s.Heading, false);
+                fish.Phase = phase;
+                fish.Ms = now;
+            }
+            FishShown[ped] = fish;   // the fish itself is what they carry: nothing is made up
+        }
+
+        public static void ShowFire(Puppet puppet, PlayerState s, ref int prop)
+        {
+            if (MissionProbe.StoryMission || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene)
+                return;
+            if (_fireSit == 0)
+            {
+                _fireSit = MISC.GET_HASH_KEY("WORLD_CAMP_FIRE_SIT_GROUND_MALE_A");
+                _fireProp = MISC.GET_HASH_KEY("p_campfire05x");
+            }
+            bool atFire = s.Scenario == _fireSit;
+            if (!atFire)
+            {
+                if (prop != 0) { Peds.Delete(prop); prop = 0; }
+                return;
+            }
+            if (prop != 0) return;
+            if (!new Model(_fireProp).IsInCdImage) return;
+            var at = CoopScript.ToGame(s.Position);
+            prop = OBJECT.CREATE_OBJECT(_fireProp, at, false, false, false, false, true);
         }
     }
 }

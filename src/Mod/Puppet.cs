@@ -19,6 +19,7 @@ namespace RDR2Coop.Mod
         int _ped;
         int _horse;
         uint _horseModel;
+        long _emptyMountSince;
         int _blip;
         long _lastTaskMs;
         bool _standing, _horseStanding;
@@ -29,8 +30,12 @@ namespace RDR2Coop.Mod
         public static string CarrySteer = "rider";
         public static bool CarryGroup;
         bool _carrying;
-        bool _wasMounted;
+        bool _wasMounted, _horseMiss;
+        uint _badMount;
         bool _catchHits;
+        bool _missionMark;
+        long _drunkMs;
+        byte _drunkByte;
         readonly PuppetAim _aim = new PuppetAim();   // their aim and shots (AimShots.cs)
         public readonly Carrying Carried = new Carrying();   // what they carry (Carrying.cs)
 
@@ -56,7 +61,7 @@ namespace RDR2Coop.Mod
             AllowLock(ped);
 
             int blip = MAP.BLIP_ADD_FOR_ENTITY(MISC.GET_HASH_KEY("BLIP_STYLE_FRIENDLY"), ped);
-            if (blip != 0) MAP._SET_BLIP_NAME(blip, name);
+            if (blip != 0) MAP._SET_BLIP_NAME(blip, NameTag.Blip(name));
             Blips.Note(blip);
 
             return new Puppet { PedModel = requested, _ped = ped, _blip = blip };
@@ -74,13 +79,23 @@ namespace RDR2Coop.Mod
                 return true;
             }
             if (!WEAPON._HAS_WEAPON_ASSET_LOADED(weapon)) { WEAPON._REQUEST_WEAPON_ASSET(weapon, 31, false); return false; }
+            // A thrown weapon left in the hand (dynamite, a knife) blocks the hatchet
+            // or the pistol they actually hold. Guns and melee stay; the throw is taken off.
+            uint held = Peds.CurrentWeapon(_ped);
+            if (held != weapon && held != 0 && held != unarmed
+                && !WEAPON.IS_WEAPON_A_GUN(held) && !WEAPON.IS_WEAPON_BOW(held) && !WEAPON.IS_WEAPON_MELEE_WEAPON(held))
+                WEAPON.REMOVE_WEAPON_FROM_PED(_ped, held, true, 0);
             // Checked, not assumed: the stand-in often stayed empty-handed (a partner's Cattleman, M1899 and lasso, 30 Oct:
             // "can't see his friend's weapons"); given with ammo, and after a few misses taken away and given afresh.
             if (!WEAPON.HAS_PED_GOT_WEAPON(_ped, weapon, 0, false) || _equipMisses > 0)
                 WEAPON.GIVE_WEAPON_TO_PED(_ped, weapon, 100, true, false, 0, false, 0.5f, 1f, 0, false, 0f, false);
+            WEAPON.SET_PED_INFINITE_AMMO(_ped, true, weapon);
             WEAPON.SET_CURRENT_PED_WEAPON(_ped, weapon, true, 0, false, false);
+            WEAPON.SET_PED_CURRENT_WEAPON_VISIBLE(_ped, true, false, false, false);
             if (Peds.CurrentWeapon(_ped) == weapon) { _equipMisses = 0; return true; }
-            if (++_equipMisses % 3 == 0) WEAPON.REMOVE_WEAPON_FROM_PED(_ped, weapon, true, 0);
+            // A miss used to take the weapon away. That stripped the M1899 before
+            // the hand read caught up, so the stand-in stayed empty.
+            _equipMisses++;
             return false;
         }
         int _equipMisses;
@@ -144,7 +159,7 @@ namespace RDR2Coop.Mod
             }
         }
 
-        long _lastRagdollMs;
+        long _lastRagdollMs, _upperUntil;
         readonly Stance _stance = new Stance();   // their crouch, jumps, climbs and falls ([Visuals] Stance)
         readonly Emotes.Act _act = new Emotes.Act();   // the scenario it plays for its player
 
@@ -160,14 +175,55 @@ namespace RDR2Coop.Mod
             TASK.TASK_PLAY_ANIM(_ped, dict, clip, 8f, -8f, ms, EmoteList.Flags, 0f, false, 0, false, "", false);
         }
 
+        // A smoke or a guitar: the upper body keeps that one task. Follow does not steer under it.
+        public void Upper(int ms)
+        {
+            if (ms < 500) ms = 500;
+            long until = System.Environment.TickCount + ms;
+            if (until > _upperUntil) _upperUntil = until;
+        }
+
+        // A posse mate in a story mission, not a stranger. Not called on the
+        // checkpoint-settle tick: that tick is the one that closed the host.
+        public void MissionMark(bool on)
+        {
+            if (_blip == 0 || !MAP.DOES_BLIP_EXIST(_blip) || on == _missionMark) return;
+            _missionMark = on;
+            if (on) MAP.BLIP_ADD_MODIFIER(_blip, 0xC586CF7A);
+            else MAP.BLIP_REMOVE_MODIFIER(_blip, 0xC586CF7A);
+        }
+
+        // Hidden while their packets have stopped. Not called on a hold.
+        public void SetShown(bool on)
+        {
+            if (!Exists || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return;
+            ENTITY.SET_ENTITY_VISIBLE(_ped, on);
+            if (_horse != 0) ENTITY.SET_ENTITY_VISIBLE(_horse, on);
+        }
+
         // vehicle: the local vehicle (real or copy) they sit in, 0 = none.
         public void Follow(PlayerState s, long now, int vehicle)
         {
-            if (!Exists || Cutscenes.Scripted.Contains(_ped)) return;   // playing the host in a cutscene here
-            if (WaitingHorses.TimeUp(_horse)) DeleteHorse();   // their horse waited ten minutes unridden
+            if (!Exists || Cutscenes.Scripted.Contains(_ped) || (_horse != 0 && Cutscenes.Scripted.Contains(_horse))) return;   // the scene bound this ped, or the gameplay horse; Horse_01 alone does not delete it
+            if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
+                MissionMark(MissionProbe.StoryMission);
+            if (now - _drunkMs > 500 && s.Drunk != _drunkByte)
+            {
+                _drunkMs = now;
+                if (s.Drunk != _drunkByte) CoopScript.Log(s.Drunk >= 16 ? $"drunk: stand-in {s.Drunk}" : "drunk: stand-in sober");
+                _drunkByte = s.Drunk;
+                bool on = s.Drunk >= 16;
+                PED._SET_PED_DRUNKNESS(_ped, on, s.Drunk / 255f);
+                AUDIO.SET_PED_IS_DRUNK(_ped, on);
+            }
+            if (WaitingHorses.TimeUp(_horse)
+                && !(Visuals.Horses && (Cutscenes.Playing || MissionProbe.InMissionScene)))
+                DeleteHorse();   // ten minutes unridden, but not while their scene is playing and the horse is meant to wait
             _aim.ShowShots(_ped, s);
             if ((s.Flags & StateFlags.Downed) != 0)
             {
+                if (_wasMounted && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
+                    Dismount();
                 // Down in their game: lie where they are.
                 if (Position.DistanceTo(CoopScript.ToGame(s.Position)) > 3f)
                     ENTITY.SET_ENTITY_COORDS(_ped, CoopScript.ToGame(s.Position), false, false, false, false);
@@ -191,8 +247,12 @@ namespace RDR2Coop.Mod
             }
             if (s.Mounted) { FollowMounted(s, now); return; }
             if (_wasMounted) Dismount();
+            else if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
+                && PED.IS_PED_ON_MOUNT(_ped))
+                Dismount();   // the scene left them in the saddle; the state says they got off
             // One order at a time on foot: their scenario (they stand still by it), else a move that has
             // started, else their aim, else plain following. Skipping stance and aim meanwhile is safe: both reset after a pause.
+            if (now < _upperUntil) return;   // smoke or guitar: that upper-body task stays, and they are not steered
             if (Visuals.Emotes && Emotes.Play(_ped, s, now, _act)) { _lastTaskMs = 0; return; }   // sitting, leaning...: not steered meanwhile
             if (_stance.Show(_ped, s, now)) { _lastTaskMs = now; _standing = false; }   // a move plays: Steer only snaps it if it falls far behind
             else if (_aim.OnFoot(_ped, s, now, ref _lastTaskMs)) return;   // aiming: its order walks it (a move that started plays out first)
@@ -209,11 +269,41 @@ namespace RDR2Coop.Mod
 
         void FollowMounted(PlayerState s, long now)
         {
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+            if (s.MountModel == 0)
+            {
+                if (_emptyMountSince == 0) _emptyMountSince = now;
+                if (now - _emptyMountSince < 400) return;   // a one-frame empty model keeps the horse we have
+                if (!hold && _wasMounted) Dismount();
+                return;
+            }
+            _emptyMountSince = 0;
+            if (_badMount == s.MountModel)
+            {
+                if (!hold && _wasMounted) Dismount();
+                return;
+            }
+            if (!hold && !STREAMING.IS_MODEL_A_PED(s.MountModel))
+            {
+                _badMount = s.MountModel;
+                CoopScript.Log($"horse {s.MountModel:X8} is not a mount; staying on foot");
+                if (_wasMounted) Dismount();
+                return;
+            }
             if (!Peds.Exists(_horse) || _horseModel != s.MountModel || !WaitingHorses.CanCarry(_horse, s.MountPosition))
             {
                 DeleteHorse();
                 _horse = Peds.Spawn(s.MountModel, CoopScript.ToGame(s.MountPosition), s.MountHeading);
-                if (_horse == 0) return;
+                if (_horse == 0)
+                {
+                    if (!_horseMiss)
+                    {
+                        _horseMiss = true;
+                        CoopScript.Log($"horse {s.MountModel:X8} did not spawn; trying again next tick");
+                    }
+                    return;
+                }
+                _horseMiss = false;
                 _horseModel = s.MountModel;
                 ENTITY.SET_ENTITY_INVINCIBLE(_horse, true);
                 ENTITY.SET_ENTITY_CAN_BE_DAMAGED(_horse, false);
@@ -242,6 +332,7 @@ namespace RDR2Coop.Mod
             if (carrying && CarrySteer == "none") return;
             if (carrying && CarrySteer == "rider") { _lastTaskMs = Peds.SteerRider(_ped, s.MountPosition, s.Velocity, s.MountHeading, _lastTaskMs, ref _horseStanding, now); return; }
             _lastTaskMs = Peds.Steer(_horse, s.MountPosition, s.Velocity, s.MountHeading, true, _lastTaskMs, ref _horseStanding, now);
+            if (!carrying) _aim.Mounted(_ped, s, now);
         }
 
         void Dismount()
@@ -261,6 +352,7 @@ namespace RDR2Coop.Mod
             Peds.Delete(_horse);
             _horse = 0;
             _horseModel = 0;
+            _wasMounted = false;
         }
 
         public unsafe void Delete()

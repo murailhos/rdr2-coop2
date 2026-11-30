@@ -71,7 +71,8 @@ namespace RDR2Coop.Mod
         {
             // A story scene, or the seconds after it: drop any probe pins. Leaving them
             // up is how she got a stack of destination blips on her own map.
-            if (MissionProbe.SceneSettling || MissionProbe.InMissionScene || MissionProbe.HostQuiet)
+            if (MissionProbe.SceneSettling || MissionProbe.InMissionScene || MissionProbe.HostQuiet
+                || MissionProbe.RestartHold || MissionProbe.EntityHold || MissionProbe.ReleaseTick)
             {
                 Delete(ref _waitA);
                 Delete(ref _waitB);

@@ -52,8 +52,33 @@ PRODUCTS = {
 }
 
 
+def _owner_only(path):
+    """Unix mode 600, or a Windows ACL that names only the current user."""
+    if os.name != "nt":
+        return (path.stat().st_mode & 0o077) == 0
+    import subprocess
+    out = subprocess.check_output(["icacls", str(path)], text=True, errors="replace")
+    user = os.environ.get("USERNAME", "")
+    aces = []
+    for line in out.splitlines():
+        line = line.strip()
+        if not line or line.startswith("Successfully processed") or line.startswith("Failed"):
+            continue
+        if ":" not in line:
+            continue
+        aces.append(line)
+    if not user or not aces:
+        return False
+    for ace in aces:
+        if any(bad in ace for bad in ("Everyone", "Authenticated Users", "BUILTIN\\Users")):
+            return False
+        if user not in ace:
+            return False
+    return True
+
+
 def key():
-    if KEY_FILE.stat().st_mode & 0o077:
+    if not _owner_only(KEY_FILE):
         sys.exit(f"{KEY_FILE} must be readable by you only: chmod 600 {KEY_FILE}")
     return KEY_FILE.read_text().strip()
 

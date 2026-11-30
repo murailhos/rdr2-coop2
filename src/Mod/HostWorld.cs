@@ -35,7 +35,8 @@ namespace RDR2Coop.Mod
         // the host's game should reach their own save by itself). After a crash the checkpoint can be brought back (asked).
         const int CheckpointMs = 120000, AutosaveAfterMs = 3000;
         const uint AutosaveType = 0xF4AE69EC;   // SAVEGAMETYPE_SP_AUTOSAVE, as the game's own autosaves (flow_controller, long_update)
-        long _lastCheckpointMs, _autosaveAt = -1, _askRecoverMs = -1, _lastRecoverSay;
+        long _lastCheckpointMs, _autosaveAt = -1, _askRecoverMs = -1;
+        bool _recoverSaid, _saveMissingSaid;
         bool _ownFromFile;   // the leave restores own-world.bin's own player as it is (the checkpoint), not the live one
         long _outSinceMs = -1;
         static readonly string Root = Path.Combine("RDR2Coop", "backup");
@@ -44,6 +45,7 @@ namespace RDR2Coop.Mod
         // before then (the loader starts it twice when a save loads, 30 Oct: the second start only ended the guard and
         // left a guest in the host's story with saving unguarded) finishes the job.
         static readonly string LeaveFile = Path.Combine(Root, "leave.pending");
+        static readonly string DeclinedFile = Path.Combine(Root, "own-world.declined");
 
         // host
         readonly Dictionary<byte, Queue<string>> _outgoing = new Dictionary<byte, Queue<string>>();
@@ -100,6 +102,7 @@ namespace RDR2Coop.Mod
                     if (kv.Value.Count == 0) _outgoing.Remove(kv.Key);
                 }
             }
+            if (MissionProbe.RestartHold || MissionProbe.EntityHold) return;   // the dump's Host.Tick native, after the checkpoint burst
             if (_guests.Count == 0 || !Ready()) return;
             if (now - _lastDiffMs >= WorldShare.SendEveryMs)
             {
@@ -206,6 +209,8 @@ namespace RDR2Coop.Mod
                 return;
             }
             if (_joinHeld) { _joinHeld = false; CoopScript.Log("host world: the cutscene is over: their story can be taken"); }
+            if (_g == G.Off && !InHostStory && MissionProbe.RunningName != null && !Sync.OwnMissionsAsGuest)
+                return;   // their own mission, including a chapter 1 save that never ends: the 30s warning stands, and this world is not taken
             if (_g == G.Off && !InHostStory && now - _connectedMs > JoinAfterMs && Idle())
             {
                 if (!Ready()) { CoopScript.Log("host world: this game's globals don't match the 1491.50 layout: staying in our own world"); On = false; return; }
@@ -322,12 +327,14 @@ namespace RDR2Coop.Mod
             EndGuard("the last session ended in the host's story; your own saves are back");
             // The game loaded our own save from before the session: what we had in the host's story (the last checkpoint)
             // isn't in it. Offered back, not forced: the save loaded may not be the one we left from.
-            if (File.Exists(OwnFile) && CheckpointDiffers()) { _askRecoverMs = now; CoopScript.Log("host world: the last session's money, horse and items (its checkpoint) aren't in this save: asking (Y/N)"); }
+            if (File.Exists(OwnFile) && CheckpointDiffers() && !File.Exists(DeclinedFile)) { _askRecoverMs = now; _recoverSaid = false; CoopScript.Log("host world: the last session's money, horse and items (its checkpoint) aren't in this save: asking (Y/N)"); }
         }
 
         // Every CheckpointMs in the host's story: our own player as it is now, into own-world.bin (written aside, then moved).
         void CheckpointTick(long now)
         {
+            // Shop money is one of the own-player values in this 2-minute pack. Not a native, and not on a settle tick.
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return;
             if (!InHostStory || _g != G.Joined || now - _lastCheckpointMs < CheckpointMs || !File.Exists(OwnFile)) return;
             _lastCheckpointMs = now;
             try
@@ -380,6 +387,7 @@ namespace RDR2Coop.Mod
         // Our own story is back: the game saves it, as its own autosave does, so what we bought in the host's story is in it.
         void AutosaveTick(long now)
         {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return;
             if (_autosaveAt < 0 || now < _autosaveAt || Swapping) return;
             _autosaveAt = -1;
             bool ok = SAVE.SAVEGAME_SAVE_SP(AutosaveType);
@@ -392,12 +400,12 @@ namespace RDR2Coop.Mod
             if (now - _askRecoverMs > 120000)
             {
                 _askRecoverMs = -1;
-                // Aside, as a decline keeps it: the next join would write over it.
-                try { File.Move(OwnFile, OwnFile + ".unanswered-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")); } catch (Exception) { }
-                CoopScript.Log("host world: no answer about the last session's checkpoint: left as it is (kept aside in RDR2Coop\\backup)");
+                CoopScript.Log("host world: no answer about the backup: left where it is");
                 return;
             }
-            if (now - _lastRecoverSay > 3000) { _lastRecoverSay = now; CoopScript.Say("Co-op: you left the host's story without saving. Bring back your money, horse and items from it? Y / N"); }
+            if (_recoverSaid) return;
+            _recoverSaid = true;
+            CoopScript.Say("Co-op: you left the host's story without saving. Bring back your money, horse and items from it? Y / N");
         }
 
         /// <summary>Y or N while the checkpoint question is up. True when the key was ours.</summary>
@@ -407,8 +415,8 @@ namespace RDR2Coop.Mod
             _askRecoverMs = -1;
             if (key == System.Windows.Forms.Keys.N)
             {
-                try { File.Move(OwnFile, OwnFile + ".declined-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss")); } catch (Exception) { }
-                CoopScript.Log("host world: checkpoint declined (kept aside in RDR2Coop\\backup)");
+                try { File.WriteAllText(DeclinedFile, "left"); } catch (Exception) { }
+                CoopScript.Log("host world: restore declined: the backup stays");
                 CoopScript.Say("Co-op: left as it is");
                 return true;
             }
@@ -469,7 +477,13 @@ namespace RDR2Coop.Mod
                 try
                 {
                     string profile = ProfileFolder();
-                    if (profile == null) { CoopScript.Log("host world: no save folder found: not joining (your saves couldn't be guarded)"); _pending = null; _g = G.Off; On = false; return; }
+                    if (profile == null)
+                    {
+                        const string missing = "Co-op: no save folder found: not joining (your saves couldn't be guarded)";
+                        CoopScript.Log(missing);
+                        if (!_saveMissingSaid) { _saveMissingSaid = true; CoopScript.Say(missing); }
+                        _pending = null; _g = G.Off; On = false; return;
+                    }
                     Directory.CreateDirectory(Root);
                     var own = new ulong[WorldLayout.Total];
                     ReadLive(own);
@@ -531,7 +545,7 @@ namespace RDR2Coop.Mod
                     *(int*)Ptr(Flags) &= ~4096;
                     CopyFlowToLive();
                     CoopScript.Log($"host world: restore finished in {t} ms (camp {MissionProbe.GInt(Camp)})");
-                    if (!_pendingOwn && _stateOf(_host) is PlayerState host) MissionParty.MoveTo(host);
+                    if (!_pendingOwn && _stateOf(_host) is PlayerState host) MissionParty.MoveTo(host, link);
                     CAM.DO_SCREEN_FADE_IN(800);
                     Swapping = false;
                     _pending = null;
@@ -574,6 +588,7 @@ namespace RDR2Coop.Mod
         static bool Idle() =>
             MissionProbe.GInt(MissionRunning) == -1 && !JoinGuard.Wait(MissionProbe.InMissionScene, CutsceneGate.GameCutscene())
             && !CAM.IS_SCREEN_FADED_OUT() && !CAM.IS_SCREEN_FADING_OUT()
+            && (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene || !CAM.IS_SCREEN_FADING_IN())
             && Game.Player.Character.Exists() && !ENTITY.IS_ENTITY_DEAD(Game.Player.Character.Handle)
             && MISC._GET_STATUS_OF_SAVEGAME_OPERATION(0) != 1 && MISC._GET_STATUS_OF_SAVEGAME_OPERATION(1) != 1;
 

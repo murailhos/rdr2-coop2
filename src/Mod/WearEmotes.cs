@@ -4,7 +4,9 @@
 // they are, the way NPC copies do in MirrorWorld. A lost hat needs nothing here: the hat is a
 // piece of the outfit Looks.Capture sends (again within 2 s of a change), and the stand-in is
 // dressed again from scratch.
+using System;
 using System.Collections.Generic;
+using RDR2.Math;
 using RDR2.Native;
 using RDR2Coop.Net;
 
@@ -57,10 +59,75 @@ namespace RDR2Coop.Mod
             if (WearLevels.DirtChanged(s.Dirt, ref w.Dirt))
             {
                 PED._SET_PED_DIRT_CLEANED(ped, s.Dirt / 255f, -1, true, true);   // sets the dirt level; R*'s baths pass 0
-                if (s.Dirt < WearLevels.Step) { PED.CLEAR_PED_ENV_DIRT(ped); PED.CLEAR_PED_BLOOD_DAMAGE(ped); }   // they bathed: mud and blood off too
+                if (s.Dirt < WearLevels.Step && !Blood.JustSprayed(ped)) { PED.CLEAR_PED_ENV_DIRT(ped); PED.CLEAR_PED_BLOOD_DAMAGE(ped); }   // they bathed: mud and blood off too
                 CoopScript.Log($"player {id}'s stand-in: dirt {s.Dirt * 100 / 255}%");
             }
         }
+    }
+
+    // A hit that was already applied, not a new scan of the street. Quiet ticks
+    // skip it: those are the ones that closed the host.
+    static class Blood
+    {
+        const int KeepMs = 1000;
+        static int _ped;
+        static long _ms = -10000;
+
+        public static void Spray(int ped, bool head, uint weapon = 0, bool round = true)
+        {
+            if (ped == 0 || Quiet() || !PED.IS_PED_HUMAN(ped)) return;
+            int tick = Environment.TickCount;
+            for (int i = 0; i < _once.Length; i++)
+                if (_once[i].Ped == ped && _once[i].Tick == tick) return;
+            _once[_onceAt] = (ped, tick);
+            _onceAt = (_onceAt + 1) % _once.Length;
+            PED.APPLY_PED_DAMAGE_PACK(ped, "PD_Blood_Spray", 0f, head ? 1.6f : 1f);
+            _ped = ped;
+            _ms = Environment.TickCount;
+            // A hit that already arrived on the wire is the hit. A second round
+            // is only for a wound this game has not already fired.
+            if (head && round) Cue(ped, weapon);
+        }
+
+        // HeadBleed V2 only builds its gore when this game sees a projectile hit.
+        // A synced head wound is a script hit, so this fires a 0-damage round
+        // into the head the other game already counted. No owner, so it is not
+        // a second kill. Quiet ticks do not reach this.
+        static void Cue(int ped, uint weapon)
+        {
+            if (weapon != 0 && (WEAPON.IS_WEAPON_MELEE_WEAPON(weapon) || (!WEAPON.IS_WEAPON_A_GUN(weapon) && !WEAPON.IS_WEAPON_BOW(weapon))))
+                return;
+            if (weapon == 0) weapon = 0x169F59F7;
+            long now = Environment.TickCount;
+            for (int i = 0; i < _cue.Length; i++)
+                if (_cue[i].Ped == ped && unchecked(now - _cue[i].Ms) < 800) return;
+            Vector3 at = PED.GET_PED_BONE_COORDS(ped, Hit.HeadBone, 0f, 0f, 0f);
+            if (at.X * at.X + at.Y * at.Y + at.Z * at.Z < 1f) return;
+            Vector3 from = at + ENTITY.GET_ENTITY_FORWARD_VECTOR(ped) * 0.12f;
+            MISC.SHOOT_SINGLE_BULLET_BETWEEN_COORDS(from, at, 0, true, weapon, 0, false, true, 1000f, false);
+            int slot = 0;
+            long oldest = long.MaxValue;
+            for (int i = 0; i < _cue.Length; i++)
+                if (_cue[i].Ms < oldest) { oldest = _cue[i].Ms; slot = i; }
+            _cue[slot] = (ped, now);
+            if (!_said) { _said = true; CoopScript.Log("gore: head hit played on this game so HeadBleed sees it too"); }
+        }
+
+        public static void Pool(int ped)
+        {
+            if (ped == 0 || Quiet()) return;
+            GRAPHICS._ADD_BLOOD_POOLS_FOR_PED(ped);
+        }
+
+        public static bool JustSprayed(int ped) => ped != 0 && ped == _ped && unchecked(Environment.TickCount - (int)_ms) < KeepMs;
+
+        static readonly (int Ped, int Tick)[] _once = new (int, int)[8];
+        static int _onceAt;
+        static readonly (int Ped, long Ms)[] _cue = new (int, long)[8];
+        static bool _said;
+
+        static bool Quiet() =>
+            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
     }
 
     static class Emotes

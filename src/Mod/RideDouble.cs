@@ -11,7 +11,6 @@ using System.Linq;
 using System.Windows.Forms;
 using RDR2.Native;
 using RDR2Coop.Net;
-using Screen = RDR2.UI.Screen;
 
 namespace RDR2Coop.Mod
 {
@@ -29,7 +28,7 @@ namespace RDR2Coop.Mod
         byte _near;                              // a partner whose horse we could get on now (looked for every 200 ms)
         int _nearHorse;
         bool _takeMountKey, _keyPressed, _seated, _keyHeld;
-        long _lastLook, _onSince, _offAt;
+        long _lastLook, _onSince, _offAt, _unseatedSince;
         // Partners whose stand-in we sat behind a rider here (on our horse, or another stand-in's), and when.
         readonly Dictionary<byte, (int horse, long at)> _carried = new Dictionary<byte, (int horse, long at)>();
 
@@ -44,16 +43,30 @@ namespace RDR2Coop.Mod
         public void Tick(int me, bool down, IDictionary<byte, Puppet> puppets, Func<byte, PlayerState> stateOf, ServerLink link, long now)
         {
             if (!Extras.RideDouble) return;
+            // "Mount your horse" is her own horse. F next to the host was sitting
+            // the guest behind her and then throwing them off.
+            if (MissionAssist.OwnHorse)
+            {
+                if (With != 0)
+                {
+                    CoopScript.Log("ride double: getting off " + _withName + "'s horse: mount your own");
+                    Off(me); With = 0; _horse = 0; _unseatedSince = 0;
+                }
+                _near = 0;
+                _takeMountKey = false;
+                _keyPressed = false;
+                return;
+            }
             if (With != 0) { WhileRiding(me, down, puppets, stateOf, now); return; }
             if (now - _lastLook >= 200 || _keyPressed) { _lastLook = now; Look(me, down, puppets, stateOf); }
             bool go = _keyPressed;
             _keyPressed = false;
             if (_near == 0)
             {
-                if (go) Screen.DisplaySubtitle("Co-op: stand next to a partner on their horse to ride with them");
+                if (go) CoopScript.Say("Co-op: stand next to a partner on their horse to ride with them");
                 return;
             }
-            if (_takeMountKey)
+            if (_takeMountKey && !MissionProbe.StoryMission)
             {
                 PAD.DISABLE_CONTROL_ACTION(0, MountKey, false);   // F by their horse sits us behind them, never pulls them off
                 go |= PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0, MountKey);
@@ -63,8 +76,8 @@ namespace RDR2Coop.Mod
             PED.SET_PED_ONTO_MOUNT(me, _nearHorse, Seat, true);
             With = _near; _horse = _nearHorse; _near = 0; _withName = Clean(link.NameOf(With));
             PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(me, 1);   // never: at a canter the game threw the passenger off its partner's stand-in's horse (tested 30 Oct)
-            _onSince = _lastLook = now; _seated = false; _offAt = 0; _keyHeld = true;
-            Screen.DisplaySubtitle($"Co-op: riding with {_withName} (dismount to get off)");
+            _onSince = _lastLook = now; _seated = false; _offAt = 0; _unseatedSince = 0; _keyHeld = true;
+            CoopScript.Say($"Co-op: riding with {_withName} (dismount to get off)");
             CoopScript.Log($"ride double: behind {_withName}");
         }
 
@@ -73,7 +86,8 @@ namespace RDR2Coop.Mod
         void Look(int me, bool down, IDictionary<byte, Puppet> puppets, Func<byte, PlayerState> stateOf)
         {
             _near = 0;
-            if (down || MissionProbe.InMissionScene || PED.IS_PED_ON_MOUNT(me) || PED.IS_PED_IN_ANY_VEHICLE(me, false)
+            if (down || MissionProbe.InMissionScene || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || PED.IS_PED_ON_MOUNT(me) || PED.IS_PED_IN_ANY_VEHICLE(me, false)
                 || ENTITY.IS_ENTITY_DEAD(me) || PED.IS_PED_CARRYING_SOMETHING(me)) return;
             var at = Peds.Position(me);
             float best = Reach;
@@ -112,10 +126,10 @@ namespace RDR2Coop.Mod
             if (PED.GET_MOUNT(me) != _horse)
             {
                 if (now - _onSince < 1000) return;   // still getting on
-                if (!_seated) Screen.DisplaySubtitle($"Co-op: couldn't get on {_withName}'s horse");
+                if (!_seated) CoopScript.Say($"Co-op: couldn't get on {_withName}'s horse");
                 int on = PED.GET_MOUNT(me);
                 CoopScript.Log($"ride double: off {_withName}'s horse" + (_seated ? "" : " (never got on)") + $" (now on {on}, theirs {_horse} exists {Peds.Exists(_horse)}, their stand-in on it {(puppets.TryGetValue(With, out var sp) && PED.GET_MOUNT(sp.Handle) == _horse)})");
-                With = 0; _horse = 0; _offAt = 0;
+                With = 0; _horse = 0; _offAt = 0; _unseatedSince = 0;
                 PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(me, 0);   // the game's own again
                 return;
             }
@@ -124,6 +138,7 @@ namespace RDR2Coop.Mod
             // tumbling as a rider would (never-knocked-off only holds while the ride is a ride). Not for a fall alone:
             // a horse in the air over a fence or a drop counts as falling.
             var rs = stateOf(With);
+            bool riderDown = (rs.Flags & (StateFlags.Downed | StateFlags.Dead)) != 0;
             string thrown = ENTITY.IS_ENTITY_DEAD(_horse) ? "their horse died" : PED.IS_PED_RAGDOLL(_horse) ? "their horse went down"
                           : (rs.Pose & PoseFlags.Ragdoll) != 0 ? "they were thrown" : null;
             if (thrown != null)
@@ -134,7 +149,18 @@ namespace RDR2Coop.Mod
                 return;
             }
             string why = down ? "we're down or busy" : MissionProbe.InMissionScene ? "a mission scene" : !puppets.TryGetValue(With, out var p) ? "their stand-in went"
-                       : p.HorseHandle != _horse ? $"their horse changed ({_horse} -> {p.HorseHandle})" : !Riding.CanCarry(stateOf(With)) ? $"their game says they can't carry (mounted {stateOf(With).Mounted}, flags {stateOf(With).Flags})" : null;
+                       : p.HorseHandle != _horse ? $"their horse changed ({_horse} -> {p.HorseHandle})" : !Riding.CanCarry(rs) ? $"their game says they can't carry (mounted {rs.Mounted}, flags {rs.Flags})" : null;
+            bool carry = why != null && why.StartsWith("their game says") && !riderDown;
+            if (carry && now - _onSince < 1000) why = null;
+            // One state after a checkpoint said she was off while she was still
+            // in the saddle, and that threw the guest. Two and a half seconds of
+            // the same answer, then get off. A scene still ends the seat at once.
+            if (carry && why != null && !MissionProbe.InMissionScene)
+            {
+                if (_unseatedSince == 0) _unseatedSince = now;
+                if (now - _unseatedSince < 2500) why = null;
+            }
+            else _unseatedSince = 0;
             if (why != null) { CoopScript.Log($"ride double: getting off {_withName}'s horse: {why}"); Off(me); }   // the next look ends the ride
         }
 
@@ -155,6 +181,8 @@ namespace RDR2Coop.Mod
             _carried.Remove(id);
             if (c.horse != 0 && on == c.horse) PED._REMOVE_PED_FROM_MOUNT(p.Handle, true, false);   // off the last one: Follow walks it on
             // Onto the horse they sit on now, unless its seat is taken or they're nowhere near it (a stale or bad state).
+            // A hold tick does not ask whether the seat is free.
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return false;
             if (horse == 0 || !PED._IS_MOUNT_SEAT_FREE(horse, Seat) || Peds.Position(horse).DistanceTo(CoopScript.ToGame(st.Position)) > 10f) return false;
             TASK.CLEAR_PED_TASKS_IMMEDIATELY(p.Handle, false, true);
             PED.SET_PED_ONTO_MOUNT(p.Handle, horse, Seat, true);
@@ -185,7 +213,7 @@ namespace RDR2Coop.Mod
         public void Fill(ref PlayerState s) { if (With != 0) s = Riding.AsPassenger(s, With); }
 
         // Session over: the stand-ins and their horses are gone (LetGo got us off ours first).
-        public void Clear() { if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0); With = 0; _horse = 0; _near = 0; _offAt = 0; _carried.Clear(); }
+        public void Clear() { if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0); With = 0; _horse = 0; _near = 0; _offAt = 0; _unseatedSince = 0; _carried.Clear(); }
 
         static int MyMount() { int me = PLAYER.PLAYER_PED_ID(); return PED.IS_PED_ON_MOUNT(me) ? PED.GET_MOUNT(me) : 0; }
 

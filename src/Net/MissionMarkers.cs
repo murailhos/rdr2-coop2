@@ -39,7 +39,8 @@ namespace RDR2Coop.Net
 
         // To the guests in a NoticeKind.MissionStep notice: one "x y z" line per marker, empty for none.
         public static string Write(List<Objective> list) =>
-            string.Join("\n", list.Take(Objective.Max).Select(o => WaypointNotice.Encode(o.Position)));
+            string.Join("\n", list.Take(Objective.Max).Select(o =>
+                WaypointNotice.Encode(o.Position) + " " + o.Radius.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)));
 
         // "map" is her pause map: the mission pins, with no line through them.
         // "line" is the yellow objective route while a story mission is running.
@@ -71,8 +72,15 @@ namespace RDR2Coop.Net
         {
             var list = new List<Objective>();
             foreach (var line in (text ?? "").Split('\n'))
-                if (list.Count < Objective.Max && WaypointNotice.TryParse(line, out var at) && at.HasValue && Usable(at.Value))
-                    list.Add(new Objective { Position = at.Value, Radius = radius });
+            {
+                if (list.Count >= Objective.Max || !WaypointNotice.TryParse(line, out var at) || !at.HasValue || !Usable(at.Value)) continue;
+                float r = radius;
+                var f = line.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+                float given;
+                if (f.Length >= 4 && float.TryParse(f[3], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out given)
+                    && given >= 1f && given <= 200f) r = given;
+                list.Add(new Objective { Position = at.Value, Radius = r });
+            }
             return list;
         }
 

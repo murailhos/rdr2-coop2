@@ -12,7 +12,6 @@ using System.Collections.Generic;
 using System.Linq;
 using Keys = System.Windows.Forms.Keys;
 using RDR2.Native;
-using RDR2.UI;
 using RDR2Coop.Net;
 
 namespace RDR2Coop.Mod
@@ -64,6 +63,8 @@ namespace RDR2Coop.Mod
         // Every tick while connected, after the stand-ins are placed: loads what's asked for, then plays it.
         public void Tick(ServerLink link, int myPed, bool down, Dictionary<byte, Puppet> puppets, long now)
         {
+            if (Cutscenes.Playing || MissionProbe.InMissionScene || down)
+                _pending.RemoveAll(p => EmoteList.OneShot(p.Index));
             if (_pending.Count == 0) return;
             foreach (var p in _pending.ToList())
             {
@@ -106,6 +107,6 @@ namespace RDR2Coop.Mod
             _asked.Clear();
         }
 
-        static void Say(string text) { if (!TableGames.Hold(text)) Screen.DisplaySubtitle(text); }   // waits while we play at a card table
+        static void Say(string text) { CoopScript.Say(text); }   // off a letterbox; waits at a card table
     }
 }

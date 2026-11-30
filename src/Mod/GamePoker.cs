@@ -14,8 +14,6 @@ using System.Linq;
 using RDR2.Native;
 using RDR2Coop.Net;
 using LinkState = RDR2Coop.Net.LinkState;
-using Screen = RDR2.UI.Screen;
-
 namespace RDR2Coop.Mod
 {
     sealed class GamePoker
@@ -310,8 +308,7 @@ namespace RDR2Coop.Mod
 
         static void Say(string text)
         {
-            text = new string(text.Where(c => c != '~' && c != '<' && c != '>').ToArray());
-            if (!TableGames.Hold(text)) Screen.DisplaySubtitle(text);
+            CoopScript.Say(new string(text.Where(c => c != '~' && c != '<' && c != '>').ToArray()));
         }
     }
 }

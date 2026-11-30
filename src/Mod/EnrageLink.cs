@@ -7,7 +7,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
-using RDR2.UI;
 using RDR2Coop.Net;
 
 namespace RDR2Coop.Mod
@@ -42,11 +41,16 @@ namespace RDR2Coop.Mod
         public void DrawNames(byte owner, Func<ushort, int> handleOf)
         {
             if (owner != _namesFrom || _names.Count == 0) return;
+            if (MissionProbe.StoryMission || MissionProbe.InMissionScene || Cutscenes.Playing
+                || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || PosseSync.CompleteCard)
+                return;
             var me = RDR2.Game.Player.Character.Position;
             foreach (var kv in _names)
             {
                 int h = handleOf(kv.Key);
-                if (h == 0) continue;
+                if (h == 0 || MissionRoles.Known(h)) continue;
+                if (RDR2.Native.PED._IS_THIS_MODEL_A_HORSE(RDR2.Native.ENTITY.GET_ENTITY_MODEL(h))) continue;
                 var at = Peds.Position(h);
                 if (at.DistanceTo(me) > NameTag.Range || !RDR2.Native.ENTITY.IS_ENTITY_ON_SCREEN(h)) continue;
                 DrawTag(kv.Value, at + new RDR2.Math.Vector3(0f, 0f, 1.15f));
@@ -85,7 +89,7 @@ namespace RDR2Coop.Mod
             switch (m.Kind)
             {
                 case NoticeKind.Text:
-                    if (!TableGames.Hold(m.Text)) Screen.DisplaySubtitle(m.Text);
+                    CoopScript.Say(m.Text);
                     CoopScript.Log("enRage: " + m.Text);
                     break;
                 case NoticeKind.NemesesRequest:   // we host: ask our enRage

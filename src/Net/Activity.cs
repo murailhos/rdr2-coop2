@@ -27,6 +27,8 @@ namespace RDR2Coop.Net
             Doing = "";
             return true;
         }
+
+        public void End() { Doing = ""; _seenMs = 0; }
     }
 
     public static class ActivityText

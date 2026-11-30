@@ -57,16 +57,16 @@ namespace RDR2Coop.Mod
 
         // Every tick while connected: the lines are made every 250 ms (also to notice
         // someone going down while it's hidden), drawn every frame while it shows.
-        public void Tick(ServerLink link, Func<byte, PlayerState?> stateOf, Ped me, bool meDown, long now)
+        public void Tick(ServerLink link, Func<byte, PlayerState?> stateOf, Ped me, bool meDown, long now, Func<byte, bool> pausedOf, bool holdFire = false)
         {
             if (!Extras.PartyList) return;
-            if (now - _refreshedMs >= RefreshMs) { _refreshedMs = now; Refresh(link, stateOf, me, meDown, now); }
+            if (now - _refreshedMs >= RefreshMs) { _refreshedMs = now; Refresh(link, stateOf, me, meDown, now, pausedOf, holdFire); }
             if (!_on && now >= _until) return;
-            if (MissionProbe.InMissionScene || HUD.IS_PAUSE_MENU_ACTIVE() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) return;
+            if (MissionProbe.InMissionScene || Cutscenes.Playing || HUD.IS_PAUSE_MENU_ACTIVE() || CAM.IS_SCREEN_FADED_OUT() || CAM.IS_SCREEN_FADING_OUT()) return;
             Ui.Panel(_lines, _width, 1264f - _width);
         }
 
-        void Refresh(ServerLink link, Func<byte, PlayerState?> stateOf, Ped me, bool meDown, long now)
+        void Refresh(ServerLink link, Func<byte, PlayerState?> stateOf, Ped me, bool meDown, long now, Func<byte, bool> pausedOf, bool holdFire)
         {
             var at = CoopScript.ToNet(me.Position);
             var mine = new PlayerState { Position = at, Health = Health(me.Handle, now),
@@ -79,7 +79,7 @@ namespace RDR2Coop.Mod
                 var s = you ? mine : stateOf(e.Id);
                 var flags = s?.Flags ?? StateFlags.None;
                 if ((flags & StateFlags.Downed) != 0) down.Add(e.Id);
-                lines.Add((PartyLines.Line(e.Name, e.Role == PlayerRole.Host, you, s, at),
+                lines.Add((PartyLines.Line(e.Name, e.Role == PlayerRole.Host, you, s, at, !you && pausedOf != null && pausedOf(e.Id), holdFire),
                            (flags & (StateFlags.Downed | StateFlags.Dead)) != 0 ? Alert : Color.White));
             }
             if (down.Except(_down).Any()) Show(now);   // someone just went down

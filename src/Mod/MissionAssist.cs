@@ -29,11 +29,16 @@ namespace RDR2Coop.Mod
         List<Objective> _sent = new List<Objective>();
         long _lastReadMs = -ReadEveryMs, _lastSendMs, _changedMs = -RepeatChangeMs;
         int _emptyReads;
+        bool _emptyPinsSaid;
         bool _fromYellow;   // the list we are holding came from her yellow line, not a camp marker
         bool _sentYellow;
         bool _saloonLogged;
         string _objectiveSent = "";
         string _objective = "";
+        string _beatShown = "";
+        bool _sawGoLenny;
+        string _heldLine;
+        public static bool OwnHorse { get; private set; }
         string _detail = "";   // "saloon1 2": her mission and its stage, beside the sentence
         Vec3? _route;
         public System.Windows.Forms.Keys Key = System.Windows.Forms.Keys.F5;
@@ -47,10 +52,30 @@ namespace RDR2Coop.Mod
         // Guest: the host's markers drawn here.
         public static bool HasFeed { get; private set; }     // her objective or a yellow pin is on this screen
         public static bool GuestRoute { get; private set; }  // the yellow line owns the GPS, not a map waypoint
+        public static string FeedScript { get; private set; } = "";   // her script id, for the Chapter 1 gate
         public static bool CardShown { get; private set; }
+        public static float CardTop { get; private set; }
+        static bool _objectiveBand, _completeBand;
+
+        public static void ObjectiveBand(bool on)
+        {
+            _objectiveBand = on;
+            if (_completeBand) return;
+            CardShown = on;
+            CardTop = on ? 0.095f : 0f;
+        }
+
+        public static void CompleteBand(bool on)
+        {
+            _completeBand = on;
+            if (on) { CardShown = true; CardTop = 0.28f; return; }
+            CardShown = _objectiveBand;
+            CardTop = _objectiveBand ? 0.095f : 0f;
+        }
         bool _inMission;
+        string _posseChip = "";
         bool _lineMode;    // her yellow line. Otherwise the mission pins on her map, with no route through them.
-        bool _hostInMission;
+        bool _hostInMission, _sawHostMission;
         bool _mapShown;
         bool _inCut, _guestCut;
         List<Objective> _theirs = new List<Objective>();
@@ -70,9 +95,18 @@ namespace RDR2Coop.Mod
             // SAL1_INT: the notice had just gone out, and the next native in this tick closed her
             // game. The last pins and the last sentence keep going out. The map and the objective
             // line are read again the moment the scene ends. No blip calls on the way in.
-            if (MissionProbe.InMissionScene)
+            // A checkpoint burst (MCS4: 8→9→10→23→24→25) is the same kind of frame for a
+            // minute after the last jump. The sentence is read again once the 20 s quiet
+            // ends, so "Find Lenny" can move on. The yellow pins stay the last ones.
+            if (MissionProbe.InMissionScene || MissionProbe.RestartHold)
             {
                 _pressFrames = 0;
+                HoldShares(link, now);
+                return;
+            }
+            if (MissionProbe.EntityHold)
+            {
+                ShareObjective(link);
                 HoldShares(link, now);
                 return;
             }
@@ -127,12 +161,29 @@ namespace RDR2Coop.Mod
                 // A camp marker from before the mission is not her yellow line. Holding it
                 // put a pin on Dutch for the whole ride to the saloon. An empty read of the
                 // line itself is kept, so one failed read does not take the saloon off.
+                // "Find Lenny in the saloon" is not the ride to the door. An empty
+                // yellow read was dropping the zone while the sentence stayed put.
+                bool findLenny = story && _objective.IndexOf("lenny", StringComparison.OrdinalIgnoreCase) >= 0;
                 bool hold = list.Count == 0 && _sent.Count > 0 && _fromYellow
-                    && (MissionProbe.SceneSettling || ++_emptyReads < 3);
+                    && (MissionProbe.SceneSettling || findLenny || ++_emptyReads <= 8);
                 if (hold) list = _sent;
                 else if (list.Count == 0) _emptyReads = 0;
                 else _emptyReads = 0;
+                // Find Lenny is the search inside, not the street door from the ride.
+                if (story && StoryBeat.Rank(_objective) == StoryBeat.FindLenny)
+                    list = WithoutDoor(list);
                 ShareObjective(link);
+                if (story && _objective.IndexOf("lenny", StringComparison.OrdinalIgnoreCase) >= 0 && list.Count > 0)
+                {
+                    var widened = new List<Objective>(list.Count);
+                    foreach (var o in list)
+                    {
+                        var n = o;
+                        n.Radius = StoryBeat.SearchRadius;
+                        widened.Add(n);
+                    }
+                    list = widened;
+                }
                 if (!MissionMarkers.Same(list, _sent) || _fromYellow != _sentYellow)
                 {
                     _sent = list;
@@ -154,7 +205,7 @@ namespace RDR2Coop.Mod
             HoldObjective(link, now);
             // The objective sentence is already known during the post-scene wait.
             // Send the door then, so the guest has the line before that wait ends.
-            if (MissionProbe.StoryMission && SaloonText(_objective))
+            if (MissionProbe.StoryMission && StoryBeat.Rank(_objective) != StoryBeat.FindLenny && SaloonText(_objective))
             {
                 var door = new List<Objective> { new Objective { Position = SaloonDoor, Radius = DefaultRadius } };
                 if (!MissionMarkers.Same(door, _sent) || !_sentYellow)
@@ -202,8 +253,20 @@ namespace RDR2Coop.Mod
             _hostBusy = host.HasValue && (host.Value.Flags & (StateFlags.InCutscene | StateFlags.ScreenFaded)) != 0;
             HasFeed = _objective.Length > 0 || _detail.Length > 0 || _theirs.Count > 0;
             bool hostMission = host.HasValue && (host.Value.Flags & StateFlags.InMission) != 0;
+            if (_sawHostMission && !hostMission)
+            {
+                ClearMarks();
+                ClearRoute();
+                _objective = "";
+                _detail = "";
+            }
+            _sawHostMission = hostMission;
             _hostInMission = hostMission;
             _inMission = PossePlay.InMission(link.State == LinkState.Connected, hostMission, HasFeed);
+            string hostName = Plain(link.NameOf(link.HostId));
+            _posseChip = _inMission && hostName.Length > 0 && hostName != "?"
+                ? "WITH " + (hostName.Length > 12 ? hostName.Substring(0, 12) : hostName).ToUpperInvariant()
+                : "";
             // Her mission is the only one on the map. The other story pins come off
             // until she is between missions again.
             if (hostMission && !_lineMode)
@@ -240,6 +303,7 @@ namespace RDR2Coop.Mod
         void DrawMarkers(byte from, List<Objective> list, bool line, ServerLink link)
         {
             if (from != link.HostId || link.IAmHost || !Sync.Markers) return;
+            if (Cutscenes.Playing) return;
             list = list ?? new List<Objective>();
             if (!line && _hostInMission)
             {
@@ -247,6 +311,17 @@ namespace RDR2Coop.Mod
                 ClearRoute();
                 return;
             }
+            if (line && list.Count == 0 && (_objective.Length > 0 || _hostInMission))
+            {
+                if (!_emptyPinsSaid)
+                {
+                    _emptyPinsSaid = true;
+                    CoopScript.Log("no marker from her game yet");
+                    CoopScript.Say("Co-op: no marker from her game yet");
+                }
+                if (_theirs.Count > 0) return;   // one empty read keeps the last pins
+            }
+            else if (list.Count > 0) _emptyPinsSaid = false;
             if (from == _theirsFrom && line == _lineMode && MissionMarkers.Same(list, _theirs)) return;   // the host repeats its list every few seconds
             ClearMarks();
             _theirs = list;
@@ -259,7 +334,9 @@ namespace RDR2Coop.Mod
             for (int i = 0; i < _theirs.Count; i++)
             {
                 var o = _theirs[i];
-                int b = MAP.BLIP_ADD_FOR_COORDS(style, CoopScript.ToGame(o.Position));
+                var at = CoopScript.ToGame(o.Position);
+                int b = line && o.Radius >= 15f ? MAP.BLIP_ADD_FOR_RADIUS(style, at, o.Radius) : 0;
+                if (b == 0) b = MAP.BLIP_ADD_FOR_COORDS(style, at);
                 if (b == 0) continue;
                 MAP._SET_BLIP_NAME(b, line ? (who.Length == 0 ? "objective" : who + "'s objective") : (i + 1).ToString());
                 if (line) MAP.BLIP_ADD_MODIFIER(b, 0x900A4D0A);   // BLIP_MODIFIER_FORCE_GPS
@@ -277,13 +354,21 @@ namespace RDR2Coop.Mod
         {
             string raw = text ?? "";
             int n = raw.IndexOf('\n');
-            string line = Clean(n < 0 ? raw : raw.Substring(0, n));
+            string line = StoryBeat.Next(_beatShown, Clean(n < 0 ? raw : raw.Substring(0, n)), ref _sawGoLenny);
+            _beatShown = line;
+            OwnHorse = StoryBeat.Rank(line) == StoryBeat.Mount;
             string detail = n < 0 ? "" : raw.Substring(n + 1).Trim();
             if (line == _objective && detail == _detail) return;
             _objective = line;
             _detail = detail;
+            var script = detail.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            FeedScript = script.Length > 0 ? script[0] : "";
             CoopScript.Log(line.Length == 0 ? "host's objective cleared" : "host's objective: " + line);
         }
+
+        // No game calls. Used while the whole tick is quiet (a scene, or the 20 s
+        // after a checkpoint moves). The last pins and the last sentence keep going.
+        public void QuietTick(ServerLink link, long now) => HoldShares(link, now);
 
         // No game calls. The guest keeps her pins and her sentence through the scene.
         void HoldShares(ServerLink link, long now)
@@ -314,6 +399,18 @@ namespace RDR2Coop.Mod
                 // was wiping "Ride to the Valentine saloon" off the guest.
                 if (line.Length == 0) line = Sentence(_objectiveSent);
             }
+            string raw = line;
+            line = StoryBeat.Next(_beatShown, line, ref _sawGoLenny);
+            if (line != raw && _heldLine != raw)
+            {
+                _heldLine = raw;
+                CoopScript.Log("objective: " + raw + " held; the card stays on " + line);
+            }
+            if (line == raw) _heldLine = null;
+            _beatShown = line;
+            OwnHorse = StoryBeat.Rank(line) == StoryBeat.Mount;
+            bool lennyStep = raw.IndexOf("lenny", StringComparison.OrdinalIgnoreCase) >= 0
+                || line.IndexOf("lenny", StringComparison.OrdinalIgnoreCase) >= 0;
             string payload = line;
             if (MissionProbe.StoryMission && !string.IsNullOrEmpty(MissionProbe.RunningName))
             {
@@ -322,8 +419,12 @@ namespace RDR2Coop.Mod
                 payload = (line.Length > 0 ? line + "\n" : "\n") + detail;
             }
             if (payload == _objectiveSent) return;
+            // Find Lenny becoming Go to Lenny was the tick that scanned the saloon
+            // and closed the host. The sentence still goes out. The entity calls stay off.
+            if (lennyStep && line != _objective) MissionProbe.HoldEntities(90000);
             _objectiveSent = payload;
             _objective = line;
+            FeedScript = MissionProbe.RunningName ?? "";
             int cut = payload.IndexOf('\n');
             _detail = cut < 0 ? "" : payload.Substring(cut + 1).Trim();
             link.SendNotice(Protocol.Broadcast, NoticeKind.Objective, payload);
@@ -332,6 +433,15 @@ namespace RDR2Coop.Mod
 
         // Street door of the Valentine saloon. The ride objective is this point.
         static readonly Vec3 SaloonDoor = new Vec3(-312.3f, 805.5f, 118.9f);
+
+        static List<Objective> WithoutDoor(List<Objective> list)
+        {
+            if (list == null || list.Count == 0) return list;
+            var kept = new List<Objective>(list.Count);
+            foreach (var o in list)
+                if (Math.Abs(o.Position.X + 312.3f) > 1f || Math.Abs(o.Position.Y - 805.5f) > 1f) kept.Add(o);
+            return kept;
+        }
 
         // The ride to the Valentine saloon is a coord pin. The guest gets that
         // door from the objective sentence, with no blip calls on her side.
@@ -374,13 +484,16 @@ namespace RDR2Coop.Mod
 
         void DrawObjective()
         {
-            if ((_objective.Length == 0 && _detail.Length == 0) || MissionProbe.InMissionScene) { CardShown = false; return; }
-            CardShown = true;
+            // The letterboxed scene still had the mission card on it. The guest's
+            // own probe is not in that scene; the cutscene we started is.
+            if ((_objective.Length == 0 && _detail.Length == 0) || MissionProbe.InMissionScene || Cutscenes.Playing || _hostBusy)
+            { ObjectiveBand(false); return; }
+            ObjectiveBand(true);
             string mission = "";
             var bits = _detail.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (bits.Length > 0) mission = bits[0];
             bool mine = _inMission;
-            string chip = mine ? "IN THE MISSION" : "NOT IN THE MISSION";
+            string chip = !mine ? "NOT IN THE MISSION" : (_posseChip.Length > 0 ? _posseChip : "IN THE MISSION");
             string head = MissionTitle(mission);
 
             GRAPHICS.DRAW_RECT(0.5f, 0.046f, 0.52f, 0.058f, 6, 5, 4, 168, false, false);
@@ -413,7 +526,7 @@ namespace RDR2Coop.Mod
             // Not rebuilt every tick: the game keeps the road until the point moves
             // or a cutscene has just ended and wiped it.
             GuestRoute = _lineMode && _theirs.Count > 0;
-            bool cut = MissionProbe.InMissionScene || MissionProbe.SceneSettling;
+            bool cut = MissionProbe.InMissionScene || MissionProbe.SceneSettling || Cutscenes.Playing;
             bool leftCut = (_inCut && !cut) || (Cutscenes.Released && !_guestCut);
             _inCut = cut;
             if (Cutscenes.Released) _guestCut = true;
@@ -556,9 +669,13 @@ namespace RDR2Coop.Mod
             _objective = "";
             _detail = "";
             _objectiveSent = "";
+            FeedScript = "";
             HasFeed = false;
             GuestRoute = false;
             CardShown = false;
+            CardTop = 0f;
+            _objectiveBand = false;
+            _completeBand = false;
             _inMission = false;
             _lineMode = false;
             HideHerMap();
@@ -624,7 +741,7 @@ namespace RDR2Coop.Mod
         }
 
         // The subtitles carry partners' names: no game markup (~ < >) in them.
-        static void Say(string text) { text = Plain(text); if (!TableGames.Hold(text)) RDR2.UI.Screen.DisplaySubtitle(text); }
+        static void Say(string text) { CoopScript.Say(Plain(text)); }
 
         static string Plain(string s) => new string((s ?? "").Where(c => c != '~' && c != '<' && c != '>').ToArray());   // names come from strangers
     }

@@ -19,6 +19,7 @@ namespace RDR2Coop.Net
             "RDR2Coop", "RDR2Coop.asi", "README-PLAYERS.txt", "README-WINDOWS.txt", "CHANGELOG.txt", "VERSION.txt" };
         const int MaxNames = 40;
 
+        // Names are listed and never removed. A speed-limit remover stays loaded; the "speed cap off" note is a separate line, written only after the ped's own velocity stays fast.
         public static string Describe(string gameDir)
         {
             try

@@ -87,6 +87,8 @@ namespace RDR2Coop.Net
         bool _primed;
         public int Filled;
         public int Gaps;
+        /// <summary>Frames jumped on the last Take. A hole longer than Fill. Zero when the take was in order or a short silence.</summary>
+        public int LastSkip;
 
         public int Waiting => _q.Count;
 
@@ -115,6 +117,7 @@ namespace RDR2Coop.Net
         // waited: the playback thread has given the next frame time to arrive.
         public byte[] Take(bool waited)
         {
+            LastSkip = 0;
             if (!_primed)
             {
                 if (_q.Count < Prime && !waited) return null;
@@ -139,7 +142,8 @@ namespace RDR2Coop.Net
                 _next++;
                 return new byte[SpeechPace.Frame * 2];
             }
-            Gaps += (int)miss;
+            LastSkip = miss > 100000u ? 0 : (int)miss;
+            Gaps += LastSkip;
             _next = ahead;
             _q.TryGetValue(_next, out got);
             _q.Remove(_next);

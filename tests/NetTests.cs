@@ -44,6 +44,8 @@ static class NetTests
         Run("hit round trip", HitRoundTrip);
         Run("objectives + guest actions round trip", ObjectivesActionsRoundTrip);
         Run("mission markers: shown ones from the story table, nearest 8 in table order, sent as a notice", MissionMarkersFromTable);
+        Run("story beat: Find Lenny does not come before Go to Lenny, and the card does not walk backwards", StoryBeatOrder);
+        Run("mission end: the stop frame waits, a reload stays a fail, an alive script that stays gone is the complete card", MissionEndWaits);
         Run("yellow mission blips: ours, bad points and duplicates dropped, nearest 8, stable order", MissionBlipsChoose);
         Run("yellow mission blips: two marker addresses give the object size and where the position sits", MissionBlipLayout);
         Run("party resync: a cleared guest accepts the same party, members who left are dropped", PartyResumeRules);
@@ -64,7 +66,7 @@ static class NetTests
         Run("selector: nearest first, riders bring horses, cap holds", SelectorPicks);
         Run("selector: hostiles win ties, far dead bodies dropped", SelectorPriorities);
         Run("world buffer blends positions per entity", WorldBufferBlends);
-        Run("world buffer drops entities gone from the newest snapshot", WorldBufferDrops);
+        Run("world buffer keeps one missing packet", WorldBufferDrops);
         Run("shot counter: new shots across wrap, capped burst", ShotCounter);
         Run("aim: a point along the camera, re-aim only when it moves", AimPoints);
         Run("stance: one jump per jump, near them, one move at a time, then a level check", StanceJumps);
@@ -217,13 +219,19 @@ static class NetTests
         Check(RoomList.CleanSearch("  ~r~Posse\n ", 30) == "rPosse", "game codes and control characters out");
         Check(RoomList.CleanSearch(new string('a', 40), 30).Length == 30, "capped");
         Check(RoomList.CleanSearch(null, 30) == "", "nothing typed");
+        var ordered = RoomList.Order(new System.Collections.Generic.List<Room> {
+            new Room { Name = "Host your own game here", HostHere = true },
+            new Room { Name = "Public Room" },
+            new Room { Name = "House", Lan = true },
+            new Room { Name = "public room" } }, "public room");
+        Check(ordered[0].HostHere && ordered[1].Name == "Public Room" && ordered[2].Name == "public room" && ordered[3].Lan, "last joined, then same network");
     }
 
     static void EmoteNotices()
     {
         // Indexes travel between versions: the list only ever grows at the end.
         string order = string.Join(",", EmoteList.All.Select(e => e.Label));
-        Check(order == "Wave,Tip your hat,Point,Come here,Clap,Laugh,Yes (nod),No (wave it off)", "the list's order: " + order);
+        Check(order == "Wave,Tip your hat,Point,Come here,Clap,Laugh,Yes (nod),No (wave it off),Drink,Eat,Smoke,Guitar", "the list's order: " + order);
         Check(EmoteList.All.Select(e => e.Label).Distinct().Count() == EmoteList.All.Length, "labels unique");
         foreach (var e in EmoteList.All)
             Check(e.Label.Length > 0 && e.Label.Length < 40 && e.Dict.Length > 0 && e.Clip.Length > 0 && (e.Ms == -1 || e.Ms > 0)
@@ -306,6 +314,22 @@ static class NetTests
         Check(look != null && look.Length == 2 && look[0].Marked.IndexOf("COLOR_SUBTITLE_SPEAKER") >= 0
               && look[0].Marked.IndexOf("COLOR_RED") < 0 && look[0].Plain.StartsWith("Lenny "), "the speaker uses the subtitle colour and the line wraps");
         Check(PossePlay.Present("", "   ") == null, "a blank line is not drawn");
+        Check(PossePlay.Present("Arthur", "B327D325") == null && !PossePlay.IsBareHash("Just one"), "an unresolved hash is not a subtitle");
+        Check(PossePlay.Present("Arthur", "NULL") == null && PossePlay.DlgBegin("saloon1", 1, 1, 0, 1, "Arthur", "NULL") == null, "NULL is not a subtitle");
+        string root;
+        int idx;
+        string ev = PossePlay.DlgEvent("saloon1", 1, 2, 3, "SAL1_RIDE", 1, 5000, 0x6465F4FC, "Lenny", 0, 100, "You sure about this, Arthur?");
+        Check(PossePlay.TryDlg(ev, out d) && d.Epoch == 1 && d.Generation == 2 && d.Seq == 3 && d.Root == "SAL1_RIDE"
+              && d.LineIndex == 1 && d.StartTick == 5000 && d.LineId == 0x6465F4FC && d.ChoiceCount == 0
+              && d.Speaker == "Lenny" && d.Text == "You sure about this, Arthur?" && !d.End, "a conversation event");
+        Check(reel.Offer(d, 4000) && reel.Seq == 3 && reel.Text == "You sure about this, Arthur?", "the guest shows the conversation");
+        Check(PossePlay.TryDlg(ev, out d) && !reel.Offer(d, 4500) && reel.Text == "You sure about this, Arthur?", "the same conversation is not played twice");
+        Check(PossePlay.SplitLine("SAL1_RIDE_LN1", out root, out idx) && root == "SAL1_RIDE" && idx == 1, "a line key splits into root and index");
+        Check(!PossePlay.SplitLine("You sure about this", out root, out idx) && idx == -1, "a sentence is not a conversation root");
+        Check(PossePlay.DlgEvent("saloon1", 1, 1, 1, "SAL1", 0, 0, 1, "Arthur", 0, 0, "SAL1_RIDE_LN1") == null, "an unresolved key is not the event");
+        Check(PossePlay.DlgEvent("saloon1", 1, 1, 1, "SAL1", 0, 0, 1, "Arthur", 0, 0, "NULL") == null, "NULL is not a conversation");
+        string unknown = PossePlay.DlgEvent("saloon1", 1, 1, 4, null, -1, -20, 9, "Arthur", 0, 0, "Hello there.");
+        Check(PossePlay.TryDlg(unknown, out d) && d.Root == "" && d.LineIndex == -1 && d.StartTick == -20 && d.Seq == 4, "no root yet, the line still sequences");
     }
 
     static void SpeechWire()
@@ -356,7 +380,10 @@ static class NetTests
         var hole = play.Take(true);
         Check(hole != null && hole.Length == SpeechPace.Frame * 2 && hole[0] == 0 && play.Filled == 1, "one missing frame is silence");
         var after = play.Take(false);
-        Check(after != null && after[0] == 9 && play.Gaps == 0, "the next word follows the silence");
+        Check(after != null && after[0] == 9 && play.Gaps == 0 && play.LastSkip == 0, "the next word follows the silence");
+        play.Push(7 + 501, new byte[] { 11, 12 });
+        var jumped = play.Take(true);
+        Check(jumped != null && jumped[0] == 11 && play.LastSkip == 501 && play.Gaps == 501, "a 20 s hole is skipped, not played as silence");
     }
 
     static void StatsRoundTrip()
@@ -2134,6 +2161,7 @@ static class NetTests
             Pose = PoseFlags.Crouching | PoseFlags.Aiming, Shots = 7, AimAt = new Vec3(-310f, 805f, 120.5f), Scenario = 0xAABBCCDD,
             Carrying = 0x11223344, CarryKind = 1, Wet = 200, Dirt = 50, Health = 180, RidingWith = 3, VehicleOwner = 2,
             Honor = HonorTag.Pack(6),
+            Drunk = 128,
         };
         var bytes = Protocol.State(s);
         var p = Protocol.Read(bytes, bytes.Length);
@@ -2149,16 +2177,19 @@ static class NetTests
               && r.CarryKind == 1 && r.Wet == 200 && r.Dirt == 50 && r.Health == 180 && r.RidingWith == 3, "pose block");
         Check(r.VehicleOwner == 2, "vehicle owner (bubbles)");
         Check(r.Honor == HonorTag.Pack(6) && HonorTag.Trait(r.Honor) == "honorable", "honor line");
-        var noHonor = Protocol.Read(bytes, bytes.Length - 1);   // the packet from before the honor byte
+        Check(r.Drunk == 128, "drunk level");
+        var noDrunk = Protocol.Read(bytes, bytes.Length - 1);   // the packet from before the drunk byte
+        Check(noDrunk != null && noDrunk.State.Honor == HonorTag.Pack(6) && noDrunk.State.Drunk == 0, "a state without drunk reads it as 0");
+        var noHonor = Protocol.Read(bytes, bytes.Length - 2);   // the packet from before the honor byte
         Check(noHonor != null && noHonor.State.VehicleOwner == 2 && noHonor.State.Honor == 0, "a state without honor reads it as 0");
-        var v080 = Protocol.Read(bytes, bytes.Length - 2);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
+        var v080 = Protocol.Read(bytes, bytes.Length - 3);   // a 0.8.0 - 0.9.0-beta.8 state: no vehicle owner on the end
         Check(v080 != null && v080.State.RidingWith == 3 && v080.State.VehicleOwner == 0, "a state without the vehicle owner reads it as 0");
         Near(r.AimAt.Z, 120.5f, "aim point");
         // A state from 0.7.1 (weapon, no pose block) reads with default poses.
-        var v071 = Protocol.Read(bytes, bytes.Length - 30);
+        var v071 = Protocol.Read(bytes, bytes.Length - 31);
         Check(v071 != null && v071.State.Weapon == 0x169F59F7 && v071.State.Pose == PoseFlags.None && v071.State.Carrying == 0, "0.7.1 state");
         // A state from before 0.7.1 (no weapon on the end) still reads, with empty hands.
-        var old = Protocol.Read(bytes, bytes.Length - 30 - 4);
+        var old = Protocol.Read(bytes, bytes.Length - 31 - 4);
         Check(old != null && old.State.Seq == 42 && old.State.Weapon == 0, "old state without the weapon");
     }
 
@@ -2209,6 +2240,8 @@ static class NetTests
         st.Health = 0;   // 0.7.x players send no health
         Check(PartyLines.Line("Old", false, false, st, o) == "Old   far away, 2.3 km W", "unknown health left out");
         Check(PartyLines.Line("Tim", false, false, null, o) == "Tim   loading", "no state yet");
+        Check(PartyLines.Line("Sam", true, false, new PlayerState { Position = o, Health = 200 }, o, true) == "Sam (host)   paused   0 m N", "a paused host");
+        Check(PartyLines.Line("Sam", true, false, new PlayerState { Position = o, Health = 200 }, o, false, true) == "Sam (host)   hold fire   0 m N", "a truce");
         string bad = PartyLines.Line("~e~Evil\n<font>" + new string('x', 300), false, false, null, o);
         Check(bad == "eEvilfont" + new string('x', 11) + "   loading" && PartyLines.Line("~~", false, false, null, o) == "?   loading", "names cleaned: " + bad);
     }
@@ -2326,6 +2359,7 @@ static class NetTests
         Check(MissionCombat.SendFirst(true, false, true, false), "a story mission's own person goes first");
         Check(!MissionCombat.SendFirst(false, false, true, false), "the same person between missions does not");
         Check(MissionCombat.SendFirst(false, true, false, false) && MissionCombat.SendFirst(false, false, false, true), "mapped and cutscene parts still go first");
+        Check(MissionCombat.SendFirst(false, false, false, false, true), "someone already fighting is not dropped for townsfolk");
         Check(!MissionCombat.CanFight(true, MissionRole.Ally, true, true, true), "an ally is never a lock-on target");
         Check(MissionCombat.CanFight(false, MissionRole.Enemy, true, true, false), "a mapped enemy is, before they hate the host");
         Check(MissionCombat.CanFight(true, MissionRole.None, false, false, false), "anyone already fighting is");
@@ -2415,6 +2449,31 @@ static class NetTests
         var book = new NameBook();
         Check(!book.Add(pages[1], out _) && book.Add(pages[0], out var ready) && ready.Count == 3 && ready[2].Name == "Bo", "pages assemble in either order");
         Check(book.Add("9=Old Bill", out var one) && one.Count == 1 && one[9].Name == "Old Bill", "a notice with no page header is the whole list");
+    }
+
+    static void StoryBeatOrder()
+    {
+        bool saw = false;
+        Check(StoryBeat.Next("Go to the bar", "Find Lenny in the saloon", ref saw) == "Go to Lenny" && !saw, "Find before Go is shown as Go");
+        Check(StoryBeat.Next("Go to Lenny", "Go to Lenny", ref saw) == "Go to Lenny" && saw, "Go to Lenny is the step");
+        Check(StoryBeat.Next("Go to Lenny", "Find Lenny in the saloon", ref saw) == "Find Lenny in the saloon", "Find follows Go");
+        Check(StoryBeat.Next("Find Lenny in the saloon", "Mount your horse", ref saw) == "Find Lenny in the saloon", "the card does not walk backwards");
+        Check(StoryBeat.Rank("Mount your horse") < StoryBeat.Rank("Go to the bar") && StoryBeat.Rank("Go to the bar") < StoryBeat.Rank("Go to Lenny"), "mount, bar, then Lenny");
+    }
+
+    static void MissionEndWaits()
+    {
+        Check(PossePlay.Ended(0, false, false, false) == null, "the stop frame is not the card");
+        Check(PossePlay.Ended(PossePlay.EndDecideMs - 1, false, false, false) == null, "a few seconds are still a wait");
+        Check(PossePlay.Ended(PossePlay.EndDecideMs, true, false, false) == false, "the script coming back is a checkpoint");
+        Check(PossePlay.Ended(PossePlay.EndDecideMs, false, true, false) == false, "a death is a fail");
+        Check(PossePlay.Ended(PossePlay.EndDecideMs, false, false, true) == false, "the fail camera is a fail");
+        Check(PossePlay.Ended(PossePlay.EndDecideMs, false, false, false) == true, "alive, no fail cam, script still gone is the complete card");
+        Check(StoryBeat.SnowScript("winter1") && StoryBeat.SnowScript("winter2 3") && !StoryBeat.SnowScript("saloon1"), "the snow scripts are Chapter 1");
+        var colter = new Vec3(-1320f, 2440f, 310f);
+        var valentine = new Vec3(-300f, 800f, 118f);
+        Check(StoryBeat.Colter(colter) && !StoryBeat.Colter(valentine), "Colter is the snow box, Valentine is not");
+        Check(StoryBeat.Blocked("winter1", "", valentine) && !StoryBeat.Blocked("saloon1", "saloon1", valentine), "a Chapter 1 script blocks the move, a saloon one does not");
     }
 
     static void HonorWords()
@@ -2720,6 +2779,8 @@ static class NetTests
         Check(MissionMarkers.Pack(new System.Collections.Generic.List<Objective>(), true) == "line", "an empty yellow line still says it is the line");
         var odd = MissionMarkers.Parse(string.Join("\n", "1 2", "NaN 1 1", "0 0 5", "1e9 1 1", "zz 1 1", "12.5 -40 3 x"), 8f);
         Check(odd.Count == 1 && odd[0].Position.X == 12.5f && odd[0].Position.Z == 3f && odd[0].Radius == 8f, "bad lines dropped, a newer version's fields left: " + odd.Count);
+        var zone = MissionMarkers.Parse("1 2 3 " + StoryBeat.SearchRadius.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture), 8f);
+        Check(zone.Count == 1 && zone[0].Radius == StoryBeat.SearchRadius, "a search radius rides with the pin");
         Check(MissionMarkers.Parse(string.Join("\n", Enumerable.Repeat("1 2 3", 50)), 8f).Count == Objective.Max, "8 at most");
 
         ints.Clear(); floats.Clear(); highest = 0;
@@ -2892,9 +2953,12 @@ static class NetTests
         b.Push(Snap(1, Ent(1, 0), Ent(2, 0)), 1000);
         b.Push(Snap(2, Ent(1, 1)), 1050);
         var s = b.Sample(1060);
-        Check(s.Count == 1 && s[0].Id == 1, "entity 2 gone");
+        Check(s.Exists(e => e.Id == 2), "one missing packet keeps the ped");
+        b.Push(Snap(3, Ent(1, 1)), 1100);
+        var gone = b.Sample(1110);
+        Check(gone.Count == 1 && gone[0].Id == 1, "the next packet also lacks it: gone");
         var dead = Ent(1, 1, EntityFlags.Dead);
-        b.Push(Snap(3, dead), 1100);
+        b.Push(Snap(4, dead), 1200);
         var d = b.Sample(1500);
         Near(d[0].Position.X, 1, "dead bodies are not extrapolated");
     }
@@ -3108,6 +3172,7 @@ static class NetTests
         Check(ServerLink.KeepWhileStalled(Protocol.ActionPacket(new GuestAction { Seq = 1, Kind = ActionKind.Hogtie }, 2)), "actions kept (a hogtie is never resent)");
         Check(!ServerLink.KeepWhileStalled(Header(PacketType.Challenge)), "challenges dropped (answered later, they'd be stale)");
         Check(ServerLink.KeepWhileStalled(Protocol.NoticePacket(new NoticeMsg { Kind = NoticeKind.Text, Text = "hi" }, Protocol.Broadcast)), "notices kept");
+        Check(!ServerLink.KeepWhileStalled(Protocol.NoticePacket(new NoticeMsg { Kind = NoticeKind.Explosion, Text = "1 0 0 0" }, Protocol.Broadcast)), "explosions from a pause dropped");
         Check(ServerLink.KeepWhileStalled(Protocol.PartyPacket(new PartyMsg { Kind = PartyKind.Invite, PartyId = 1 })), "party kept");
         foreach (var t in new[] { PacketType.Welcome, PacketType.Roster, PacketType.Reject, PacketType.Appearance, PacketType.EntityLook, PacketType.Objectives })
             Check(ServerLink.KeepWhileStalled(Header(t)), t + " kept");
@@ -3902,6 +3967,9 @@ static class NetTests
         q.Tick(true, 100);
         Check(q.Accept() && !q.Asking && !q.Staying(100), "Y: the question is answered, no hold");
         Check(!q.Accept(), "Y with no question: nothing");
+        var stay = new FollowPrompt();
+        Check(!stay.Tick(true, 100, false) && stay.Asking, "during a mission the question still starts");
+        Check(!stay.Tick(true, 100 + FollowPrompt.AskMs, false) && stay.Staying(100 + FollowPrompt.AskMs), "during a mission, silence stays");
     }
 
     static void OnlineRoomIsNotExtra()

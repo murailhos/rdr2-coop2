@@ -22,6 +22,19 @@ namespace RDR2Coop.Mod
         const uint WhdrDone = 1, WhdrPrepared = 2;
 
         volatile bool _playRun;
+        static int _audioUntil;
+        /// <summary>A speech frame was handed to the speakers in the last half second, and the last take was not a hole.</summary>
+        public static bool AudioLive { get { int u = _audioUntil; return u != 0 && unchecked(Environment.TickCount - u) < 0; } }
+        public static void NoteAudio(bool gap) { _audioUntil = gap ? 0 : Environment.TickCount + 500; }
+        static int _localUntil;
+        /// <summary>A line is playing from this game's own cue, so her frames stay quiet.</summary>
+        public static bool LocalCue => _localUntil != 0 && unchecked(Environment.TickCount - _localUntil) < 0;
+        public void PreferLocal(int ms)
+        {
+            _localUntil = Environment.TickCount + (ms < 500 ? 500 : ms);
+            lock (_orderLock) _order.Reset();
+            NoteAudio(true);
+        }
         Thread _play;
         readonly SpeechPlay _order = new SpeechPlay();
         readonly object _orderLock = new object();
@@ -59,7 +72,7 @@ namespace RDR2Coop.Mod
 
         bool _missionSaid;
 
-        public void Tick(ServerLink link, bool talking, bool quiet)
+        public void Tick(ServerLink link, bool talking, bool quiet, bool release = true)
         {
             if (!Sync.Speech || link == null || link.State != LinkState.Connected)
             {
@@ -72,11 +85,13 @@ namespace RDR2Coop.Mod
             bool mission = MissionProbe.RunningName != null;
             // The line is in her speakers for the whole mission. Gating this on
             // "someone is talking" is what left the listener off for the ride.
+            // The name goes null four seconds before the recap. The tap stays up
+            // through that wait so Finish can send the card first.
             if (!mission || quiet)
             {
                 _live = false;
                 Arm(false);
-                if (!mission) StopCapture();
+                if (!mission && release) StopCapture();
                 return;
             }
             EnsureCapture();
@@ -88,14 +103,16 @@ namespace RDR2Coop.Mod
             if (!_live)
             {
                 _live = true;
-                CatchUp();
+                if (unchecked(Environment.TickCount - _sentMs) > 2000) CatchUp();
                 CoopScript.Log("speech tap: a line is playing, sending that");
             }
             Arm(true);
+            _sentMs = Environment.TickCount;
             SendReady(link);
         }
 
         bool _live;
+        int _sentMs = -10000;
 
         void CatchUp()
         {
@@ -125,6 +142,7 @@ namespace RDR2Coop.Mod
 
         public void Hear(uint seq, byte[] pcm)
         {
+            if (LocalCue) return;   // this line already played here; her frames are not a second copy
             if (!Sync.Speech || pcm == null || pcm.Length < 2 || (pcm.Length & 1) != 0) return;
             if (!_saidHear) { _saidHear = true; CoopScript.Log("speech tap: playing her audio"); }
             EnsurePlay();
@@ -319,7 +337,7 @@ namespace RDR2Coop.Mod
                         Data = Marshal.AllocHGlobal(Frame * 2)
                     };
                 }
-                int saidGap = 0;
+                int saidGap = 0, saidFilled = 0;
                 while (_playRun)
                 {
                     byte[] pcm = NextFrame(false);
@@ -330,11 +348,21 @@ namespace RDR2Coop.Mod
                     }
                     while (pcm != null && _playRun)
                     {
-                        if (_order.Gaps != saidGap)
+                        int skip = _order.LastSkip;
+                        int filled = _order.Filled;
+                        if (skip > SpeechPlay.Fill)
                         {
                             saidGap = _order.Gaps;
-                            Note("speech tap: " + saidGap + " frames missing, " + _order.Filled + " filled with silence");
+                            saidFilled = filled;
+                            NoteAudio(false);
+                            Note("speech tap: skipped " + skip + " frames, the line continues");
                         }
+                        else if (filled != saidFilled)
+                        {
+                            saidFilled = filled;
+                            NoteAudio(true);
+                        }
+                        else NoteAudio(false);
                         int slot = TakeSlot(wave, slots, hdrSize);
                         if (slot < 0) break;
                         int n = pcm.Length;

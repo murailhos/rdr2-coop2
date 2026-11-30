@@ -18,6 +18,19 @@ namespace RDR2Coop.Net
             return s.Length > MaxLength ? s.Substring(0, MaxLength) : s;
         }
 
+        // A map marker's name. Markup characters are not drawn on the blip.
+        public static string Blip(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return "";
+            var b = new System.Text.StringBuilder(name.Length);
+            for (int i = 0; i < name.Length; i++)
+            {
+                char c = name[i];
+                if (c != '~' && c != '<' && c != '>') b.Append(c);
+            }
+            return b.ToString().Trim();
+        }
+
         // Text size: 0.40 up close, shrinking to 0.24 at Range.
         public static float Scale(float distance) => Math.Max(0.24f, Math.Min(0.40f, 0.42f - 0.0045f * distance));
     }

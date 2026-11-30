@@ -186,6 +186,30 @@ namespace RDR2Coop.Net
             }
         }
 
+        // A tunnel, VPN, or virtual adapter. Labeled so it is not read as the public address.
+        public static bool Virtual(string ip)
+        {
+            if (!IPAddress.TryParse(ip ?? "", out var want)) return false;
+            try
+            {
+                foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    string desc = (ni.Description ?? "") + " " + (ni.Name ?? "");
+                    bool virt = ni.NetworkInterfaceType == NetworkInterfaceType.Tunnel
+                        || desc.IndexOf("virtual", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("tailscale", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("zerotier", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("hyper-v", StringComparison.OrdinalIgnoreCase) >= 0
+                        || desc.IndexOf("wsl", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (!virt) continue;
+                    foreach (var a in ni.GetIPProperties().UnicastAddresses)
+                        if (a.Address.Equals(want)) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
         // Each working adapter's IPv4 address and its router (null when it has none).
         static List<(IPAddress local, IPAddress router)> Adapters()
         {

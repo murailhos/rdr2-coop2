@@ -12,7 +12,6 @@ using System.Collections.Generic;
 using System.Linq;
 using RDR2;
 using RDR2.Native;
-using RDR2.UI;
 using RDR2Coop.Net;
 
 namespace RDR2Coop.Mod
@@ -188,6 +187,6 @@ namespace RDR2Coop.Mod
 
         static string Plain(string s) => new string((s ?? "").Where(c => c != '~' && c != '<' && c != '>').ToArray());   // names come from strangers
 
-        static void Say(string text) { if (!TableGames.Hold(text)) Screen.DisplaySubtitle(text); }   // waits while we play at a card table
+        static void Say(string text) { CoopScript.Say(text); }   // off a letterbox; waits at a card table
     }
 }

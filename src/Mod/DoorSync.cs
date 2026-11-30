@@ -48,6 +48,10 @@ namespace RDR2Coop.Mod
         public void Tick(ServerLink link, byte owner, IList<Vec3> followers, long now)
         {
             if (!Sync.Doors) return;
+            // A hold is the frame a door native closed her. The last state stands.
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
             if (owner != _owner) { Clear(); _owner = owner; }
             bool own = owner == link.MyId;
             if (!own && MissionProbe.StoryMission) { ReleaseAll(); return; }   // our own mission's doors are its own

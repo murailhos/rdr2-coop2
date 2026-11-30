@@ -29,6 +29,7 @@ namespace RDR2Coop.Mod
 
         public void Tick(long now)
         {
+            if (MissionProbe.RestartHold || MissionProbe.EntityHold || MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling || MissionProbe.ReleaseTick) return;
             if (now - _lastMs < EveryMs) return;
             _lastMs = now;
             if (!ScriptMemory.Check(ScriptMemory.GameDir())) return;

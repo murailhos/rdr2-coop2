@@ -132,6 +132,12 @@ namespace RDR2Coop.Core
 				// Insert (no modifiers) key-down = reload, not dispatched to scripts, as SHDN's ReloadKey
 				if (down != 0 && keys == Keys.Insert)
 				{
+					if (AppDomain.CurrentDomain.GetData("rdr2coop.story") as string == "yes")
+					{
+						AppDomain.CurrentDomain.SetData("rdr2coop.insertRefused", "yes");
+						Log.Message(Log.Level.Info, "Insert refused: finish or leave the mission first");
+						return;
+					}
 					reloadRequested = true;
 					return;
 				}

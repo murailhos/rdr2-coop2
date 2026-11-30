@@ -79,6 +79,19 @@ namespace RDR2Coop.Net
             return "BRONZE";
         }
 
+        // How long a stopped story script is watched before it is an ending.
+        // The stop frame itself is never the card: that frame closed both games.
+        public const int EndDecideMs = 4000;
+
+        // null: still the wait. false: the script came back, she died, or the
+        // fail camera is up. true: it stayed gone and she is alive.
+        public static bool? Ended(int elapsedMs, bool scriptBack, bool dead, bool failCam)
+        {
+            if (scriptBack || dead || failCam) return false;
+            if (elapsedMs < EndDecideMs) return null;
+            return true;
+        }
+
         public static string RecapLine(Recap r)
         {
             string mission = string.IsNullOrEmpty(r.Mission) ? "STORY" : r.Mission.ToUpperInvariant();
@@ -343,8 +356,10 @@ namespace RDR2Coop.Net
             return v;
         }
 
-        // One spoken line from her game, after the sentence is resolved.
-        // "dlg b <mission> <generation> <seq> <ageMs> <lineId> <speaker|-> <sentence>"
+        // One conversation event from her game, after the sentence is resolved.
+        // The subtitle is a field of the event. It is not the event.
+        // "dlg v <mission> <epoch> <generation> <seq> <root|-> <lineIndex> <startTick> <lineId> <speaker|-> <choices> <ageMs> <sentence>"
+        // "dlg b <mission> <generation> <seq> <ageMs> <lineId> <speaker|-> <sentence>" still parses.
         // "dlg e <mission> <generation> <seq>" closes it. A later generation
         // (the next checkpoint) drops anything still showing.
         public struct Dlg
@@ -352,12 +367,50 @@ namespace RDR2Coop.Net
             public bool End;
             public bool Advance;
             public string Mission;
+            public int Epoch;
             public int Generation;
             public int Seq;
             public int AgeMs;
+            public int StartTick;
+            public int LineIndex;
+            public int ChoiceCount;
             public uint LineId;
+            public string Root;
             public string Speaker;
             public string Text;
+        }
+
+        // A speech label such as SAL1_RIDE_LN1. The part before _LN is the
+        // conversation root and the digits are the line index. A sentence is not a root.
+        public static bool SplitLine(string label, out string root, out int index)
+        {
+            root = null;
+            index = -1;
+            if (!IsLabelKey(label)) return false;
+            int at = label.LastIndexOf("_LN", StringComparison.Ordinal);
+            if (at <= 0 || at + 3 >= label.Length) return false;
+            for (int i = at + 3; i < label.Length; i++)
+                if (label[i] < '0' || label[i] > '9') return false;
+            if (!int.TryParse(label.Substring(at + 3), NumberStyles.Integer, CultureInfo.InvariantCulture, out index)) return false;
+            if (index < 0 || index > 999) { index = -1; return false; }
+            root = label.Substring(0, at);
+            if (!Token(root)) { root = null; index = -1; return false; }
+            return true;
+        }
+
+        // Choice count is how many choices were read. Zero means none were read.
+        // Prompt lists are not walked from here.
+        public static string DlgEvent(string mission, int epoch, int generation, int seq, string root, int lineIndex, int startTick, uint lineId, string speaker, int choices, int ageMs, string text)
+        {
+            if (!Token(mission) || epoch < 1 || epoch > 9999 || generation < 1 || generation > 9999 || seq < 1 || seq > 99999) return null;
+            if (ageMs < 0 || ageMs > 60000 || lineId == 0 || lineIndex < -1 || lineIndex > 999 || choices < 0 || choices > 8) return null;
+            string who = SpeakerToken(speaker);
+            string body = StripCodes(text);
+            if (!HasLetter(body) || IsLabelKey(body) || IsNullLine(body) || IsBareHash(body)) return null;
+            if (body.Length > 160) body = body.Substring(0, 160);
+            string r = !string.IsNullOrEmpty(root) && Token(root) ? root : "-";
+            return string.Format(CultureInfo.InvariantCulture, "dlg v {0} {1} {2} {3} {4} {5} {6} {7:X8} {8} {9} {10} {11}",
+                mission, epoch, generation, seq, r, lineIndex, startTick, lineId, who, choices, ageMs, body);
         }
 
         public static string DlgBegin(string mission, int generation, int seq, int ageMs, uint lineId, string speaker, string text)
@@ -366,7 +419,7 @@ namespace RDR2Coop.Net
             if (ageMs < 0 || ageMs > 60000 || lineId == 0) return null;
             string who = SpeakerToken(speaker);
             string body = StripCodes(text);
-            if (!HasLetter(body) || IsLabelKey(body)) return null;
+            if (!HasLetter(body) || IsLabelKey(body) || IsNullLine(body)) return null;
             if (body.Length > 160) body = body.Substring(0, 160);
             return string.Format(CultureInfo.InvariantCulture, "dlg b {0} {1} {2} {3} {4:X8} {5} {6}",
                 mission, generation, seq, ageMs, lineId, who, body);
@@ -399,6 +452,42 @@ namespace RDR2Coop.Net
                 line.Advance = true;
                 return true;
             }
+            if (p.Length >= 14 && p[0] == "dlg" && p[1] == "v" && Token(p[2]))
+            {
+                int epoch, genV, seqV, lineIndex, startTick, choices, ageV;
+                uint idV;
+                if (!Num(p[3], out epoch) || epoch < 1 || epoch > 9999) return false;
+                if (!Num(p[4], out genV) || genV < 1 || genV > 9999) return false;
+                if (!Num(p[5], out seqV) || seqV < 1 || seqV > 99999) return false;
+                if (p[6] != "-" && !Token(p[6])) return false;
+                if (!Num(p[7], out lineIndex) || lineIndex < -1 || lineIndex > 999) return false;
+                if (!Num(p[8], out startTick)) return false;
+                if (!uint.TryParse(p[9], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out idV) || idV == 0) return false;
+                if (p[10] != "-" && !SpeakerOk(p[10])) return false;
+                if (!Num(p[11], out choices) || choices < 0 || choices > 8) return false;
+                if (!Num(p[12], out ageV) || ageV < 0 || ageV > 60000) return false;
+                var said = new StringBuilder();
+                for (int i = 13; i < p.Length; i++)
+                {
+                    if (said.Length > 0) said.Append(' ');
+                    said.Append(p[i]);
+                }
+                string heard = StripCodes(said.ToString());
+                if (!HasLetter(heard) || IsLabelKey(heard) || IsNullLine(heard) || IsBareHash(heard)) return false;
+                line.Mission = p[2];
+                line.Epoch = epoch;
+                line.Generation = genV;
+                line.Seq = seqV;
+                line.Root = p[6] == "-" ? "" : p[6];
+                line.LineIndex = lineIndex;
+                line.StartTick = startTick;
+                line.LineId = idV;
+                line.Speaker = p[10] == "-" ? "" : p[10];
+                line.ChoiceCount = choices;
+                line.AgeMs = ageV;
+                line.Text = heard;
+                return true;
+            }
             if (p.Length < 5 || p[0] != "dlg" || !Token(p[2])) return false;
             int gen, seq;
             if (!Num(p[3], out gen) || gen < 1 || gen > 9999) return false;
@@ -420,7 +509,7 @@ namespace RDR2Coop.Net
                 sb.Append(p[i]);
             }
             string body = StripCodes(sb.ToString());
-            if (!HasLetter(body) || IsLabelKey(body)) return false;
+            if (!HasLetter(body) || IsLabelKey(body) || IsNullLine(body)) return false;
             line.AgeMs = age;
             line.LineId = id;
             line.Speaker = p[7] == "-" ? "" : p[7];
@@ -519,7 +608,7 @@ namespace RDR2Coop.Net
         public static Shown[] Present(string speaker, string sentence)
         {
             string body = StripCodes(sentence);
-            if (!HasLetter(body)) return null;
+            if (!HasLetter(body) || IsBareHash(body) || IsNullLine(body)) return null;
             if (body.Length > 160) body = body.Substring(0, 160);
             string second;
             string first = Wrap(body, 54, out second);
@@ -576,6 +665,24 @@ namespace RDR2Coop.Net
                 sb.Append(c);
             }
             return sb.ToString().Trim();
+        }
+
+        // An unresolved subtitle id (B327D325). Not a sentence, and not one we invent.
+        public static bool IsNullLine(string s) =>
+            s != null && s.Trim().Equals("NULL", StringComparison.OrdinalIgnoreCase);
+
+        public static bool IsBareHash(string s)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length < 6 || s.Length > 8) return false;
+            bool digit = false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+                if (!hex) return false;
+                if (c >= '0' && c <= '9') digit = true;
+            }
+            return digit;
         }
 
         static bool HasLetter(string s)
