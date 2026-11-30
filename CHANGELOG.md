@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A lasso that already has someone is a pose bit. The other screen shows that player throwing it, on foot or from the saddle. An empty throw and any other weapon stay as they were.
+
 - A train missing from a few world packets stays on the track. It leaves once those packets have all gone by without it.
 
 - A wagon or a boat missing from a few world packets stays where it was. It leaves once those packets have all gone by without it.

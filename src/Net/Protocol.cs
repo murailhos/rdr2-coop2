@@ -45,6 +45,7 @@ namespace RDR2Coop.Net
         Evading = 256,     // diving out of the way of a horse, wagon or train
         Cover = 512,       // in cover: one enter and one leave, not a walk through the wall
         Tackling = 1024,   // a lunge or a hold; older builds ignore the bit
+        Lassoing = 2048,   // the lasso has a hold on someone; older builds ignore the bit
     }
 
     [Flags]

@@ -92,4 +92,14 @@ namespace RDR2Coop.Net
         public static bool Send(bool mounted, bool hasTarget, bool lunging, bool grappling) =>
             !mounted && hasTarget && (lunging || grappling);
     }
+
+    public static class LassoThrow
+    {
+        public const uint Lasso = 0x7A8A724A;
+        public const uint Reinforced = 0xD7736A50;
+
+        // The pose bit. Only a lasso that already has someone, not the gun or an empty throw.
+        public static bool Send(uint weapon, bool hasTarget) =>
+            hasTarget && (weapon == Lasso || weapon == Reinforced);
+    }
 }

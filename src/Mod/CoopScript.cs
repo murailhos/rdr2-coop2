@@ -1520,7 +1520,7 @@ namespace RDR2Coop.Mod
                 s.Weapon = _sentState.Weapon;
                 s.Shots = _sentState.Shots;
                 s.AimAt = _sentState.AimAt;
-                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling));
+                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing));
             }
             else
             {
@@ -1538,6 +1538,19 @@ namespace RDR2Coop.Mod
                     bool onHorse = horse != null && horse.Exists();
                     if (BrawlStrike.Send(onHorse, PED.GET_MELEE_TARGET_FOR_PED(me.Handle) != 0, Lunging(me.Handle), Grappling(me.Handle)))
                         s.Pose |= PoseFlags.Tackling;
+                }
+                catch (Exception) { }
+                try
+                {
+                    if (s.Weapon == LassoThrow.Lasso || s.Weapon == LassoThrow.Reinforced)
+                    {
+                        int caught = PED._GET_LASSO_TARGET(me.Handle);
+                        if (LassoThrow.Send(s.Weapon, caught != 0 && Peds.Exists(caught) && !ENTITY.IS_ENTITY_DEAD(caught)))
+                        {
+                            s.Pose |= PoseFlags.Lassoing;
+                            s.AimAt = ToNet(Peds.Position(caught));
+                        }
+                    }
                 }
                 catch (Exception) { }
             }

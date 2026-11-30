@@ -2181,7 +2181,7 @@ static class NetTests
             PedModel = 0xD7F1E7F6, Position = new Vec3(-300.5f, 800.25f, 117f), Heading = 271.5f,
             Velocity = new Vec3(3, -1, 0.5f), MountModel = 0x2B5D4F3C,
             MountPosition = new Vec3(-300.4f, 800.2f, 116f), MountHeading = 270f, Following = 2, Weapon = 0x169F59F7,
-            Pose = PoseFlags.Crouching | PoseFlags.Aiming | PoseFlags.Tackling, Shots = 7, AimAt = new Vec3(-310f, 805f, 120.5f), Scenario = 0xAABBCCDD,
+            Pose = PoseFlags.Crouching | PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing, Shots = 7, AimAt = new Vec3(-310f, 805f, 120.5f), Scenario = 0xAABBCCDD,
             Carrying = 0x11223344, CarryKind = 1, Wet = 200, Dirt = 50, Health = 180, RidingWith = 3, VehicleOwner = 2,
             Honor = HonorTag.Pack(6),
             Drunk = 128,
@@ -2199,7 +2199,7 @@ static class NetTests
         Near(r.MountHeading, 270f, "mount heading");
         Check(r.Mounted && !r.Dead && r.Following == 2, "flag helpers + following");
         Check(r.Weapon == 0x169F59F7, "weapon in hand");
-        Check(r.Pose == (PoseFlags.Crouching | PoseFlags.Aiming | PoseFlags.Tackling) && r.Shots == 7 && r.Scenario == 0xAABBCCDD && r.Carrying == 0x11223344
+        Check(r.Pose == (PoseFlags.Crouching | PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing) && r.Shots == 7 && r.Scenario == 0xAABBCCDD && r.Carrying == 0x11223344
               && r.CarryKind == 1 && r.Wet == 200 && r.Dirt == 50 && r.Health == 180 && r.RidingWith == 3, "pose block");
         Check(r.VehicleOwner == 2, "vehicle owner (bubbles)");
         Check(r.Honor == HonorTag.Pack(6) && HonorTag.Trait(r.Honor) == "honorable", "honor line");
@@ -2430,6 +2430,8 @@ static class NetTests
         Check(BrawlStrike.Send(false, true, false, true), "a hold on someone is sent on the pose");
         Check(!BrawlStrike.Send(true, true, true, true), "a rider does not send a tackle");
         Check(!BrawlStrike.Send(false, false, true, true), "a lunge with nobody there is not a tackle");
+        Check(LassoThrow.Send(LassoThrow.Lasso, true) && LassoThrow.Send(LassoThrow.Reinforced, true), "a lasso that has someone is sent");
+        Check(!LassoThrow.Send(LassoThrow.Lasso, false) && !LassoThrow.Send(0x7A8A724A ^ 1, true), "an empty throw or another weapon is not a lasso");
         Check(BrawlStrike.Again(1000, 0) && BrawlStrike.Again(1000, 200) && !BrawlStrike.Again(1000, 500), "the hold is sent again while it lasts");
         Check(PossePlay.IsLabelKey("SAL1_RIDE_LN1") && !PossePlay.IsLabelKey("You sure about this?"), "a dialogue key is not the sentence");
         Check(PossePlay.Spoken("SAL1_RIDE_LN1", "You sure about this, Arthur?") == "cap You sure about this, Arthur?", "the key becomes the spoken line");

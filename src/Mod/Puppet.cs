@@ -259,6 +259,7 @@ namespace RDR2Coop.Mod
             else if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
                 && PED.IS_PED_ON_MOUNT(_ped))
                 Dismount();   // the scene left them in the saddle; the state says they got off
+            if ((s.Pose & PoseFlags.Lassoing) != 0 && ShowLasso(s, now)) return;
             if ((s.Pose & PoseFlags.Tackling) != 0 && ShowTackle(s, now)) return;
             // One order at a time on foot: their scenario (they stand still by it), else a move that has
             // started, else their aim, else plain following. Skipping stance and aim meanwhile is safe: both reset after a pause.
@@ -306,6 +307,36 @@ namespace RDR2Coop.Mod
             TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(_ped, victim, _grappleHash, 0.2f, 0f, false, 0);
             _tackling = true;
             _tackleMs = now;
+            return true;
+        }
+
+        bool _lassoing;
+        long _lassoMs;
+
+        // Their lasso, on this screen, onto the person it already holds. Not during a hold.
+        bool ShowLasso(PlayerState s, long now)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return _lassoing && now - _lassoMs < 1200;
+            if (_lassoing && now - _lassoMs < 1200) return true;
+            if (Peds.CurrentWeapon(_ped) != s.Weapon) return false;
+            int victim = 0;
+            float best = 3.5f;
+            int me = PLAYER.PLAYER_PED_ID();
+            var at = CoopScript.ToGame(s.AimAt);
+            foreach (int h in EntityScan.Peds(new[] { at }, best))
+            {
+                if (h == _ped || h == me || !Peds.Exists(h) || ENTITY.IS_ENTITY_DEAD(h) || !PED.IS_PED_HUMAN(h)) continue;
+                float d = Peds.Position(h).DistanceTo(at);
+                if (d >= best) continue;
+                best = d;
+                victim = h;
+            }
+            if (victim == 0) return false;
+            TASK.TASK_LASSO_PED(_ped, victim);
+            _lassoing = true;
+            _lassoMs = now;
             return true;
         }
 
@@ -379,7 +410,8 @@ namespace RDR2Coop.Mod
             if (carrying && CarrySteer == "none") return;
             if (carrying && CarrySteer == "rider") { _lastTaskMs = Peds.SteerRider(_ped, s.MountPosition, s.Velocity, s.MountHeading, _lastTaskMs, ref _horseStanding, now); return; }
             _lastTaskMs = Peds.Steer(_horse, s.MountPosition, s.Velocity, s.MountHeading, true, _lastTaskMs, ref _horseStanding, now);
-            if (!carrying) _aim.Mounted(_ped, s, now);
+            if ((s.Pose & PoseFlags.Lassoing) != 0) ShowLasso(s, now);
+            else if (!carrying) _aim.Mounted(_ped, s, now);
         }
 
         void Dismount()
