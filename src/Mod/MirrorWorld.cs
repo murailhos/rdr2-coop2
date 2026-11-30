@@ -33,6 +33,8 @@ namespace RDR2Coop.Mod
             public bool NameBlanked;
             public string Prompt;
             public bool BloodPool;
+            public bool SeenDead;       // the owner has had this copy dead
+            public int AliveReadings;   // alive readings since that death
             public long BusyUntilMs;
             public bool Standing;
             public int Blip;
@@ -419,6 +421,8 @@ namespace RDR2Coop.Mod
             bool deadHere = ENTITY.IS_ENTITY_DEAD(m.Ped);
             if (e.Dead)
             {
+                m.SeenDead = true;
+                m.AliveReadings = 0;
                 if (!deadHere) ENTITY.SET_ENTITY_HEALTH(m.Ped, 0, 0);
                 if (!m.BloodPool && (e.Flags & (EntityFlags.Animal | EntityFlags.PlayerHorse | EntityFlags.Protected)) == 0)
                 {
@@ -426,6 +430,20 @@ namespace RDR2Coop.Mod
                     Blood.Pool(m.Ped);
                     Blood.Spray(m.Ped, false);
                 }
+                return;
+            }
+            // One alive packet after a death does not stand the corpse up. Two in a
+            // row do: the owner cleared it. The release tick takes no new native.
+            if (deadHere && m.SeenDead)
+            {
+                if (MissionProbe.ReleaseTick) return;
+                m.AliveReadings++;
+                if (Corpse.StaysDown(m.AliveReadings, false)) return;
+                m.SeenDead = false;
+                m.KillSentMs = 0;
+                m.KillPending = false;
+                if (Revive(m)) return;
+                Remove(e.Id);
                 return;
             }
             if (deadHere)

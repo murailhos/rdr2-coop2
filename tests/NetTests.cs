@@ -2428,6 +2428,8 @@ static class NetTests
         Check(HitReact.ReactionMs(false, 0) == 0, "no damage, no flinch");
         Check(HitReact.ReactionMs(true, 40) == 350, "a punch keeps them down long enough to read");
         Check(HitReact.ReactionMs(false, 40) == 120, "a bullet is a short pain");
+        Check(Corpse.StaysDown(1, false) && !Corpse.StaysDown(Corpse.ClearReadings, false), "one alive packet leaves the corpse down; the second stands them up");
+        Check(Corpse.StaysDown(Corpse.ClearReadings, true), "the release tick does not stand a corpse up");
         Check(BrawlStrike.Open(false, false) && !BrawlStrike.Open(true, false) && !BrawlStrike.Open(false, true), "an ally or a corpse is not punched");
         Check(BrawlStrike.Fists(0, 9) && BrawlStrike.Fists(9, 9) && !BrawlStrike.Fists(3, 9), "fists are unarmed or no weapon");
         Check(BrawlStrike.Swing(true, true, true, false, 0, 1000, 0), "a swing with no health loss still counts");

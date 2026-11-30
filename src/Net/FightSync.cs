@@ -43,6 +43,17 @@ namespace RDR2Coop.Net
         }
     }
 
+    // A copy that was dead stays down through one later "alive". Two alive
+    // readings in a row are the owner standing them back up. The release tick
+    // does not stand the body up.
+    public static class Corpse
+    {
+        public const int ClearReadings = 2;
+
+        public static bool StaysDown(int aliveReadings, bool releaseTick) =>
+            releaseTick || aliveReadings < ClearReadings;
+    }
+
     public static class HitReact
     {
         // How long the copy flinches on the shooter's screen. The owner's ped takes

@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A corpse stays down through one later alive packet. It gets up when the owner has said alive twice. The release tick does not stand it up.
+
 - Two players inside the gap the party already leaves beside the host do not shove each other. A mission does not start, and does not fetch the other player, until both have readied on the party packet.
 
 - A partner who is down or dead does not keep firing.
