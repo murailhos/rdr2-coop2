@@ -161,12 +161,25 @@ namespace RDR2Coop.Mod
             }
         }
 
-        long _lastRagdollMs, _upperUntil;
+        long _lastRagdollMs, _upperUntil, _horseCallMs;
         readonly Stance _stance = new Stance();   // their crouch, jumps, climbs and falls ([Visuals] Stance)
         readonly Emotes.Act _act = new Emotes.Act();   // the scenario it plays for its player
 
         // Seated behind a rider (ride double): no orders, only the flash and bang of their shots.
         public void ShowShots(PlayerState s) { if (Exists) _aim.ShowShots(_ped, s); }
+
+        // A whistle they already sent. The horse they left standing comes to them.
+        // Not on a hold or the release tick.
+        public void CallHorse(long now)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            if (!WaitingHorses.IsWaiting(_horse) || !Peds.Exists(_horse)) return;
+            if (now - _horseCallMs < 2000) return;
+            _horseCallMs = now;
+            TASK.TASK_GO_STRAIGHT_TO_COORD(_horse, Peds.Position(_ped), 2f, 4000, ENTITY.GET_ENTITY_HEADING(_horse), 2f, 0);
+        }
 
         // Their emote (EmoteMenu.cs; the animation is loaded), as a secondary upper-body task: following, walking and
         // riding carry on under it, so Follow needn't know. Not while it lies down or sits in a vehicle, and never on an

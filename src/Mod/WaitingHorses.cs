@@ -19,6 +19,8 @@ namespace RDR2Coop.Mod
         // Partners' horses standing unridden: never NPCs to share, whoever's area they're in.
         public static IEnumerable<int> All => Waiting.Keys;
 
+        public static bool IsWaiting(int horse) => horse != 0 && Waiting.ContainsKey(horse);
+
         // They got off: the puppet comes off the way the story scripts take a rider off; the horse stays.
         public static void Leave(int rider, int horse)
         {

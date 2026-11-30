@@ -205,7 +205,11 @@ namespace RDR2Coop.Mod
                 {
                     Puppet puppet;
                     if (puppets != null && puppets.TryGetValue(_due[i].who, out puppet) && puppet.Exists
-                        && (link.IAmHost || SpeechTap.AudioLive)) Play(puppet.Handle, _due[i].which);
+                        && (link.IAmHost || SpeechTap.AudioLive))
+                    {
+                        Play(puppet.Handle, _due[i].which);
+                        if (_due[i].which == 2) puppet.CallHorse(now);
+                    }
                 }
                 _due.Clear();
             }
