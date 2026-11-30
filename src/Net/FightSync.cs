@@ -102,4 +102,11 @@ namespace RDR2Coop.Net
         public static bool Send(uint weapon, bool hasTarget) =>
             hasTarget && (weapon == Lasso || weapon == Reinforced);
     }
+
+    public static class HogtieBind
+    {
+        // The pose bit. The tie, not the catch: the lasso is already on them and the knot is going on.
+        public static bool Send(uint weapon, bool beingTied) =>
+            beingTied && (weapon == LassoThrow.Lasso || weapon == LassoThrow.Reinforced);
+    }
 }

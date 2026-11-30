@@ -46,6 +46,7 @@ namespace RDR2Coop.Net
         Cover = 512,       // in cover: one enter and one leave, not a walk through the wall
         Tackling = 1024,   // a lunge or a hold; older builds ignore the bit
         Lassoing = 2048,   // the lasso has a hold on someone; older builds ignore the bit
+        Hogtying = 4096,   // tying that person; older builds ignore the bit
     }
 
     [Flags]

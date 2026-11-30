@@ -1520,7 +1520,7 @@ namespace RDR2Coop.Mod
                 s.Weapon = _sentState.Weapon;
                 s.Shots = _sentState.Shots;
                 s.AimAt = _sentState.AimAt;
-                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing));
+                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying));
             }
             else
             {
@@ -1545,7 +1545,14 @@ namespace RDR2Coop.Mod
                     if (s.Weapon == LassoThrow.Lasso || s.Weapon == LassoThrow.Reinforced)
                     {
                         int caught = PED._GET_LASSO_TARGET(me.Handle);
-                        if (LassoThrow.Send(s.Weapon, caught != 0 && Peds.Exists(caught) && !ENTITY.IS_ENTITY_DEAD(caught)))
+                        bool held = caught != 0 && Peds.Exists(caught) && !ENTITY.IS_ENTITY_DEAD(caught);
+                        bool tying = held && PED.IS_PED_BEING_HOGTIED(caught);
+                        if (HogtieBind.Send(s.Weapon, tying))
+                        {
+                            s.Pose |= PoseFlags.Hogtying;
+                            s.AimAt = ToNet(Peds.Position(caught));
+                        }
+                        else if (LassoThrow.Send(s.Weapon, held))
                         {
                             s.Pose |= PoseFlags.Lassoing;
                             s.AimAt = ToNet(Peds.Position(caught));

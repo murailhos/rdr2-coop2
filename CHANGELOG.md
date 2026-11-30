@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A hogtie that is going on is a pose bit. The other screen shows that player tying the person the lasso already holds. A loose rope does not play the knot.
+
 - A lasso that already has someone is a pose bit. The other screen shows that player throwing it, on foot or from the saddle. An empty throw and any other weapon stay as they were.
 
 - A train missing from a few world packets stays on the track. It leaves once those packets have all gone by without it.

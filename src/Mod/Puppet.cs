@@ -259,6 +259,7 @@ namespace RDR2Coop.Mod
             else if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
                 && PED.IS_PED_ON_MOUNT(_ped))
                 Dismount();   // the scene left them in the saddle; the state says they got off
+            if ((s.Pose & PoseFlags.Hogtying) != 0 && ShowHogtie(s, now)) return;
             if ((s.Pose & PoseFlags.Lassoing) != 0 && ShowLasso(s, now)) return;
             if ((s.Pose & PoseFlags.Tackling) != 0 && ShowTackle(s, now)) return;
             // One order at a time on foot: their scenario (they stand still by it), else a move that has
@@ -340,6 +341,36 @@ namespace RDR2Coop.Mod
             return true;
         }
 
+        bool _hogtying;
+        long _hogtieMs;
+
+        // Their knot, on this screen. Not during a hold: that tick does not take a new native.
+        bool ShowHogtie(PlayerState s, long now)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return _hogtying && now - _hogtieMs < 1500;
+            if (_hogtying && now - _hogtieMs < 1500) return true;
+            if (Peds.CurrentWeapon(_ped) != s.Weapon) return false;
+            int victim = 0;
+            float best = 3.5f;
+            int me = PLAYER.PLAYER_PED_ID();
+            var at = CoopScript.ToGame(s.AimAt);
+            foreach (int h in EntityScan.Peds(new[] { at }, best))
+            {
+                if (h == _ped || h == me || !Peds.Exists(h) || ENTITY.IS_ENTITY_DEAD(h) || !PED.IS_PED_HUMAN(h)) continue;
+                float d = Peds.Position(h).DistanceTo(at);
+                if (d >= best) continue;
+                best = d;
+                victim = h;
+            }
+            if (victim == 0) return false;
+            TASK.TASK_HOGTIE_TARGET_PED(_ped, victim);
+            _hogtying = true;
+            _hogtieMs = now;
+            return true;
+        }
+
         void FollowMounted(PlayerState s, long now)
         {
             bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
@@ -410,7 +441,8 @@ namespace RDR2Coop.Mod
             if (carrying && CarrySteer == "none") return;
             if (carrying && CarrySteer == "rider") { _lastTaskMs = Peds.SteerRider(_ped, s.MountPosition, s.Velocity, s.MountHeading, _lastTaskMs, ref _horseStanding, now); return; }
             _lastTaskMs = Peds.Steer(_horse, s.MountPosition, s.Velocity, s.MountHeading, true, _lastTaskMs, ref _horseStanding, now);
-            if ((s.Pose & PoseFlags.Lassoing) != 0) ShowLasso(s, now);
+            if ((s.Pose & PoseFlags.Hogtying) != 0) ShowHogtie(s, now);
+            else if ((s.Pose & PoseFlags.Lassoing) != 0) ShowLasso(s, now);
             else if (!carrying) _aim.Mounted(_ped, s, now);
         }
 
