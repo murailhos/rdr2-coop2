@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A partner mounts the rider's seat of the horse already on the wire, gets off that horse before it is parked or deleted, and a passenger stays in the seat behind. A wagon seat that is not there leaves them beside the wagon. A train carriage is sent as that train, and they sit in it once the carriage exists.
+
 - A conversation line can carry the choice sentences that belong to that line, looked up by the line's own labels. Her horse's health and stamina ride on the end of the state packet. An older packet leaves both at zero.
 
 - A spoken line is a conversation event: mission epoch, checkpoint generation, sequence, root, line index, and the tick it started. The subtitle is one field of that event. A guest who already has the line does not play it again. During a story mission, standing still does not drag anyone or restart the mission. A hit that arrived on the wire is not fired again as a second round.

@@ -932,24 +932,31 @@ namespace RDR2Coop.Mod
                 int veh = Peds.VehicleOf(me.Handle);
                 if (veh != 0)
                 {
-                    // Vehicle ids live in the area owner's id space.
+                    int named = veh;
+                    int carriage = -1;
+                    bool rideHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                        || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+                    if (!rideHeld && TrainDrive.PartOf(veh, out int engine, out carriage)) named = engine;
+                    // Vehicle ids live in the area owner's id space. A carriage uses its engine's id.
                     if (bubble)
                     {
                         // Bubbles: every game has its own vehicles; say whose world this one is in.
                         s.VehicleOwner = myId;
                         s.VehicleId = 0;
-                        if (OwnedWorld.Skip.Contains(veh))
+                        if (OwnedWorld.Skip.Contains(named) || OwnedWorld.Skip.Contains(veh))
                         {
                             foreach (var kv in _bubbleMirrors)
                             {
-                                ushort vid = kv.Value.IdOfVehicle(veh);
+                                ushort vid = kv.Value.IdOfVehicle(named);
+                                if (vid == 0) vid = kv.Value.IdOfVehicle(veh);
                                 if (vid != 0) { s.VehicleOwner = kv.Key; s.VehicleId = vid; break; }
                             }
                         }
-                        else s.VehicleId = _owned.IdForVehicle(veh);
+                        else s.VehicleId = _owned.IdForVehicle(named);
                     }
-                    else { s.VehicleOwner = owner; s.VehicleId = owner == myId ? _owned.IdForVehicle(veh) : _mirror.IdOfVehicle(veh); }
+                    else { s.VehicleOwner = owner; s.VehicleId = owner == myId ? _owned.IdForVehicle(named) : _mirror.IdOfVehicle(named); }
                     s.Seat = Peds.SeatOf(veh, me.Handle);
+                    if (carriage >= 0) s.Seat = (sbyte)Math.Min(127, carriage + 1);   // seat > 0 is that carriage; 0 is its first bench
                     if (s.Seat == -1)
                     {
                         // We drive: the game that owns the vehicle steers its real one after ours
@@ -1084,8 +1091,18 @@ namespace RDR2Coop.Mod
                 Trace($"puppet {kv.Key}: follow");
                 int vehicle = VehicleFor(r.Last, kv.Key, owner, myId);
                 bool missingCarriage = false;
+                int ride = vehicle;
+                var aboard = st;
                 if (vehicle != 0 && st.Seat > 0 && TrainDrive.IsTrain(vehicle))
-                    missingCarriage = hold || VEHICLE.GET_TRAIN_CARRIAGE(vehicle, st.Seat - 1) == 0;
+                {
+                    if (hold || MissionProbe.ReleaseTick) missingCarriage = true;
+                    else
+                    {
+                        int car = VEHICLE.GET_TRAIN_CARRIAGE(vehicle, st.Seat - 1);
+                        if (car == 0) missingCarriage = true;
+                        else { ride = car; aboard.Seat = 0; }   // the carriage's own first bench, not the engine
+                    }
+                }
                 Activities.ShowFire(r.Puppet, st, ref r.Fire);
                 if (missingCarriage && !hold)
                 {
@@ -1100,7 +1117,7 @@ namespace RDR2Coop.Mod
                 {
                     if (!hold) Activities.ShowFishing(r.Puppet, st, now);
                 }
-                else if (!_tables.Sit(kv.Key, r.Puppet, st, now)) r.Puppet.Follow(st, now, vehicle);   // at a card table: seated there, not steered
+                else if (!_tables.Sit(kv.Key, r.Puppet, st, now)) r.Puppet.Follow(aboard, now, ride);   // at a card table: seated there, not steered
                 r.Puppet.Carried.Show(r.Puppet, st, now);   // what they carry (Visuals.Carrying): no order of its own, it rides along whichever of those steered
                 // Their horse's saddle and coat, once their horse is here (same breed only).
                 int horse = r.Puppet.HorseHandle;

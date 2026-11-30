@@ -19,6 +19,38 @@ namespace RDR2Coop.Mod
 
         public static bool IsTrain(int vehicle) => VEHICLE.IS_THIS_MODEL_A_TRAIN(ENTITY.GET_ENTITY_MODEL(vehicle));
 
+        // The engine this train part belongs to, and the carriage index (0 is the first
+        // carriage behind the engine). Index -1 means `vehicle` is the engine itself.
+        // A hold tick does not call this: the caller keeps the vehicle it already had.
+        public static bool PartOf(int vehicle, out int engine, out int index)
+        {
+            engine = 0;
+            index = -1;
+            if (vehicle == 0) return false;
+            try
+            {
+                if (!IsTrain(vehicle)) return false;
+                int track = VEHICLE._GET_TRAIN_TRACK_FROM_TRAIN_VEHICLE(vehicle);
+                int head = track >= 0 ? VEHICLE._GET_TRAIN_VEHICLE_FROM_TRACK_INDEX(track) : 0;
+                if (head == 0 || !Peds.Exists(head)) head = vehicle;
+                if (head == vehicle) { engine = head; return true; }
+                int n = VEHICLE._GET_TRAIN_CARRIAGE_TRAILER_NUMBER(head);
+                if (n < 0) n = 0;
+                if (n > 16) n = 16;
+                for (int i = 0; i < n; i++)
+                {
+                    if (VEHICLE.GET_TRAIN_CARRIAGE(head, i) != vehicle) continue;
+                    engine = head;
+                    index = i;
+                    return true;
+                }
+            }
+            catch (Exception) { }
+            engine = 0;
+            index = -1;
+            return false;
+        }
+
         // `speed` along the train's own direction (signed), a little more or
         // less to close a gap to `target` along the track.
         public static void Follow(int train, Vector3 target, float speed)

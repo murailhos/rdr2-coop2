@@ -31,6 +31,8 @@ namespace RDR2Coop.Mod
         long _lastLook, _onSince, _offAt, _unseatedSince;
         // Partners whose stand-in we sat behind a rider here (on our horse, or another stand-in's), and when.
         readonly Dictionary<byte, (int horse, long at)> _carried = new Dictionary<byte, (int horse, long at)>();
+        // Horse handle to the stand-in sitting behind its rider, so deleting that horse takes them off first.
+        static readonly Dictionary<int, int> _passenger = new Dictionary<int, int>();
 
         public bool OnKey(Keys k)
         {
@@ -177,8 +179,9 @@ namespace RDR2Coop.Mod
             int horse = st.RidingWith == 0 ? 0 : st.RidingWith == myId ? MyMount() : riderPuppet?.HorseHandle ?? 0;
             if (WaitingHorses.All.Contains(horse)) horse = 0;   // the rider got off and left it waiting (Visuals.Horses)
             int on = PED.GET_MOUNT(p.Handle);
-            if (horse != 0 && on == horse) { _carried[id] = (horse, now); return true; }
+            if (horse != 0 && on == horse) { Remember(horse, p.Handle); _carried[id] = (horse, now); return true; }
             _carried.Remove(id);
+            Forget(p.Handle);
             if (c.horse != 0 && on == c.horse) PED._REMOVE_PED_FROM_MOUNT(p.Handle, true, false);   // off the last one: Follow walks it on
             // Onto the horse they sit on now, unless its seat is taken or they're nowhere near it (a stale or bad state).
             // A hold tick does not ask whether the seat is free.
@@ -186,8 +189,32 @@ namespace RDR2Coop.Mod
             if (horse == 0 || !PED._IS_MOUNT_SEAT_FREE(horse, Seat) || Peds.Position(horse).DistanceTo(CoopScript.ToGame(st.Position)) > 10f) return false;
             TASK.CLEAR_PED_TASKS_IMMEDIATELY(p.Handle, false, true);
             PED.SET_PED_ONTO_MOUNT(p.Handle, horse, Seat, true);
+            Remember(horse, p.Handle);
             _carried[id] = (horse, now);
             return true;
+        }
+
+        // The horse is about to go. The passenger comes off it first, in the same seat they were put in.
+        public static void DropPassengers(int horse)
+        {
+            if (horse == 0 || !_passenger.TryGetValue(horse, out int ped)) return;
+            _passenger.Remove(horse);
+            if (ped != 0 && PED.IS_PED_ON_MOUNT(ped) && PED.GET_MOUNT(ped) == horse)
+                PED._REMOVE_PED_FROM_MOUNT(ped, true, false);
+        }
+
+        static void Remember(int horse, int ped)
+        {
+            if (horse != 0 && ped != 0) _passenger[horse] = ped;
+        }
+
+        static void Forget(int ped)
+        {
+            if (ped == 0) return;
+            int found = 0;
+            foreach (var kv in _passenger)
+                if (kv.Value == ped) { found = kv.Key; break; }
+            if (found != 0) _passenger.Remove(found);
         }
 
         // A stand-in's horse is about to be deleted (they got off, left or changed horse): get us off it first.
@@ -213,7 +240,7 @@ namespace RDR2Coop.Mod
         public void Fill(ref PlayerState s) { if (With != 0) s = Riding.AsPassenger(s, With); }
 
         // Session over: the stand-ins and their horses are gone (LetGo got us off ours first).
-        public void Clear() { if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0); With = 0; _horse = 0; _near = 0; _offAt = 0; _unseatedSince = 0; _carried.Clear(); }
+        public void Clear() { if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0); With = 0; _horse = 0; _near = 0; _offAt = 0; _unseatedSince = 0; _carried.Clear(); _passenger.Clear(); }
 
         static int MyMount() { int me = PLAYER.PLAYER_PED_ID(); return PED.IS_PED_ON_MOUNT(me) ? PED.GET_MOUNT(me) : 0; }
 

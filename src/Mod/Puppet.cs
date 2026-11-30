@@ -238,7 +238,14 @@ namespace RDR2Coop.Mod
             if (vehicle != 0)
             {
                 if (_wasMounted) Dismount();
-                Peds.SitIn(_ped, vehicle, s.Seat);
+                if (!Peds.SitIn(_ped, vehicle, s.Seat)
+                    && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet
+                    && !MissionProbe.InMissionScene && !MissionProbe.ReleaseTick
+                    && !PED.IS_PED_IN_ANY_VEHICLE(_ped, false))
+                {
+                    var at = Peds.Position(vehicle);
+                    ENTITY.SET_ENTITY_COORDS(_ped, new Vector3(at.X + 2.5f, at.Y, at.Z), false, false, false, false);
+                }
                 return;
             }
             if (PED.IS_PED_IN_ANY_VEHICLE(_ped, false))
@@ -311,10 +318,12 @@ namespace RDR2Coop.Mod
                 _lastTaskMs = 0;
             }
 
+            if (!hold && PED.IS_PED_ON_MOUNT(_ped) && PED.GET_MOUNT(_ped) != _horse)
+                PED._REMOVE_PED_FROM_MOUNT(_ped, true, false);   // off the last horse before the rider's seat of this one
             if (!_wasMounted || !PED.IS_PED_ON_MOUNT(_ped))
             {
                 if (WaitingHorses.Take(_horse)) _lastTaskMs = 0;   // back on the horse that waited: steer it afresh
-                PED.SET_PED_ONTO_MOUNT(_ped, _horse, -1, true);
+                PED.SET_PED_ONTO_MOUNT(_ped, _horse, -1, true);   // -1 is the rider; 0 is the passenger behind
                 _coreHealth = 0;
                 _coreStamina = 0;
                 _wasMounted = true;
@@ -342,8 +351,13 @@ namespace RDR2Coop.Mod
         void Dismount()
         {
             _wasMounted = false;
-            bool waits = Visuals.Horses && Peds.Exists(_horse);   // their horse stays where they left it
-            if (waits) WaitingHorses.Leave(_ped, _horse);
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            int horse = _horse;
+            if (!hold && horse != 0 && PED.IS_PED_ON_MOUNT(_ped) && PED.GET_MOUNT(_ped) == horse)
+                PED._REMOVE_PED_FROM_MOUNT(_ped, true, false);   // off the saddle before the horse is parked or deleted
+            bool waits = Visuals.Horses && Peds.Exists(horse);   // their horse stays where they left it
+            if (waits) WaitingHorses.Leave(_ped, horse);
             TASK.CLEAR_PED_TASKS_IMMEDIATELY(_ped, false, true);
             if (!waits) DeleteHorse();
             _lastTaskMs = 0;
@@ -369,9 +383,18 @@ namespace RDR2Coop.Mod
 
         void DeleteHorse()
         {
-            WaitingHorses.Take(_horse);
-            RideDouble.LetGo(_horse);   // never with our player still sitting on it
-            Peds.Delete(_horse);
+            int horse = _horse;
+            bool hold = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!hold && horse != 0)
+            {
+                if (PED.IS_PED_ON_MOUNT(_ped) && PED.GET_MOUNT(_ped) == horse)
+                    PED._REMOVE_PED_FROM_MOUNT(_ped, true, false);
+                RideDouble.DropPassengers(horse);   // the seat behind, before the horse goes
+            }
+            WaitingHorses.Take(horse);
+            RideDouble.LetGo(horse);   // never with our player still sitting on it
+            Peds.Delete(horse);
             _horse = 0;
             _horseModel = 0;
             _coreHealth = 0;
