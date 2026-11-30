@@ -320,6 +320,8 @@ static class NetTests
         var finished = new PossePlay.Reel();
         string over = PossePlay.DlgBegin("saloon1", 1, 1, PossePlay.Reel.MaxMs, 11, "Arthur", "Already finished.");
         Check(PossePlay.TryDlg(over, out d) && !finished.Offer(d, 20000) && !finished.Visible(20000), "a frame that arrives after the line is not shown");
+        string latePick = PossePlay.DlgChoice("saloon1", 1, 1, 1, 0, "Too late.");
+        Check(PossePlay.TryDlg(latePick, out d) && !finished.Offer(d, 20100) && finished.Choice(0) == null, "a choice for a line that was not shown is not shown");
         var look = PossePlay.Present("Lenny", "~COLOR_RED~You sure about this, Arthur? It is a long ride and the words keep going past one line of the subtitle.");
         Check(look != null && look.Length == 2 && look[0].Marked.IndexOf("COLOR_SUBTITLE_SPEAKER") >= 0
               && look[0].Marked.IndexOf("COLOR_RED") < 0 && look[0].Plain.StartsWith("Lenny "), "the speaker uses the subtitle colour and the line wraps");
