@@ -79,6 +79,7 @@ static class NetTests
         Run("vehicle selector: players' first, then carriers, then nearest", VehicleSelectorOrder);
         Run("world buffer blends vehicles incl. rotation", WorldBufferVehicles);
         Run("world buffer keeps a wagon through a missed packet", WorldBufferVehicleDrops);
+        Run("world buffer keeps a train through a missed packet", WorldBufferTrainDrops);
         Run("authority: alone, host first, lowest id, hysteresis", AuthorityBasics);
         Run("authority: chains end on the real owner, never loop", AuthorityChains);
         Run("authority: a paused (silent) player never owns; a chain ending on one gives you your own area", AuthorityAway);
@@ -3974,6 +3975,24 @@ static class NetTests
         b.Push(VSnap(6, Veh(30, 1)), 1250);
         var gone = b.SampleVehicles(1260);
         Check(gone.Count == 1 && gone[0].Id == 30, "gone after it has been missing from several packets");
+    }
+
+    static void WorldBufferTrainDrops()
+    {
+        TrainState T(ushort id) => new TrainState { Id = id, Config = 1, Position = new Vec3(1, 2, 3), Speed = 4, Direction = true, Cars = 3 };
+        WorldSnapshot S(uint seq, params TrainState[] ts) =>
+            new WorldSnapshot { Seq = seq, Trains = new System.Collections.Generic.List<TrainState>(ts) };
+        var b = new WorldBuffer(delayMs: 0);
+        b.Push(S(1, T(40), T(41)), 1000);
+        b.Push(S(2, T(40)), 1050);
+        Check(b.LatestTrains().Exists(t => t.Id == 41), "one missing packet keeps the train");
+        b.Push(S(3, T(40)), 1100);
+        Check(b.LatestTrains().Exists(t => t.Id == 41), "the next packet also lacks it: it stays");
+        b.Push(S(4, T(40)), 1150);
+        b.Push(S(5, T(40)), 1200);
+        b.Push(S(6, T(40)), 1250);
+        var gone = b.LatestTrains();
+        Check(gone.Count == 1 && gone[0].Id == 40, "gone after it has been missing from several packets");
     }
 
     static void TrainsRoundTrip()

@@ -206,8 +206,28 @@ namespace RDR2Coop.Net
         }
 
         // Trains: the latest snapshot as is (the copy is driven by speed, and
-        // corrected along the track; no blending needed).
-        public List<TrainState> LatestTrains() => _buffer.Count == 0 ? new List<TrainState>() : _buffer[_buffer.Count - 1].Trains;
+        // corrected along the track; no blending needed). One that a few snapshots
+        // left out stays, until those snapshots have all gone by without it.
+        public List<TrainState> LatestTrains()
+        {
+            var result = new List<TrainState>();
+            if (_buffer.Count == 0) return result;
+            int i = _buffer.Count - 1;
+            var shown = new HashSet<ushort>();
+            foreach (var t in _buffer[i].Trains)
+            {
+                if (shown.Add(t.Id)) result.Add(t);
+            }
+            KeepRecentTrains(_buffer, i, shown, result, MissedPackets);
+            return result;
+        }
+
+        static void KeepRecentTrains(List<Entry> buffer, int newest, HashSet<ushort> shown, List<TrainState> result, int back)
+        {
+            for (int j = newest - 1; j >= 0 && j >= newest - back; j--)
+                foreach (var t in buffer[j].Trains)
+                    if (shown.Add(t.Id)) result.Add(t);
+        }
 
         // Vehicles, the same way: blended between snapshots, a short way ahead
         // along their velocity when the next snapshot is late.

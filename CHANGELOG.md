@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A train missing from a few world packets stays on the track. It leaves once those packets have all gone by without it.
+
 - A wagon or a boat missing from a few world packets stays where it was. It leaves once those packets have all gone by without it.
 
 - An NPC missing from a few world packets stays where they were. They leave once those packets have all gone by without them. At the barber, the tailor, the gunsmith, or the stable, the position that goes out is the door, and the other screen is not faded in.
