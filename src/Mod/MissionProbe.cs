@@ -62,12 +62,24 @@ namespace RDR2Coop.Mod
         }
 
         // A checkpoint number moving while the script keeps running (the saloon
-        // door) is the same class of bad handle. Shorter than a retry: she is
-        // still in the mission, and the link stays up.
+        // door, an objective reached) leaves script handles unsafe. The 4 s hold
+        // ended and the next prompts line was the last thing she wrote before
+        // the crash (15:38:55). Twenty seconds of quiet for the whole tick, and
+        // the recorder stays off entity questions for the same stretch.
         public static void HoldBrief()
         {
-            int until = Environment.TickCount + 4000;
+            int until = Environment.TickCount + 20000;
             if (_restartUntil == 0 || unchecked(until - _restartUntil) > 0) _restartUntil = until;
+            HoldEntities(20000);
+        }
+
+        // Label and Deaths must not ask about script-slot handles while this is set.
+        public static bool EntityHold => _entityUntil != 0 && unchecked(Environment.TickCount - _entityUntil) < 0;
+        static int _entityUntil;
+        public static void HoldEntities(int ms)
+        {
+            int until = Environment.TickCount + ms;
+            if (_entityUntil == 0 || unchecked(until - _entityUntil) > 0) _entityUntil = until;
         }
         public static void BeginQuiet()
         {
@@ -76,6 +88,9 @@ namespace RDR2Coop.Mod
             HostQuiet = true;
         }
         public static int Checkpoint { get; private set; } = -1;  // the stage engine's checkpoint, -1 when it has none
+        // Set when the checkpoint number moves while the script keeps running. CoopScript
+        // pauses recorder entity questions, then clears it.
+        public static bool CheckpointMoved;
         public static int Scene { get; private set; }             // ... its anim scene
         public static string SceneLabel { get; private set; }     // ... and label (cutscene@<label>)
         // Testing ([Testing] CutsceneAsStory, Mod/CutsceneTest.cs): a scene the test plays counts as a story cutscene of TestMission.
@@ -150,7 +165,7 @@ namespace RDR2Coop.Mod
                 return false;
             }
             if (GlobalsOk) ReadStage();
-            if (RestartHold) return false;
+            if (RestartHold || EntityHold) return false;
             if (GlobalsOk && _storyMission && !InMissionScene && now - _lastPromptScan > 2000) { _lastPromptScan = now; ReadPrompts(); }
             if (now - _lastCheckMs < 1000) return false;
             _lastCheckMs = now;
@@ -203,6 +218,7 @@ namespace RDR2Coop.Mod
                 if (advance)
                 {
                     HoldBrief();
+                    CheckpointMoved = true;
                     CoopScript.Log("mission stage: holding the tick while the checkpoint settles");
                 }
             }

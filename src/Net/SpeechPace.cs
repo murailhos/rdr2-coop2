@@ -11,7 +11,7 @@ namespace RDR2Coop.Net
     {
         public const int Rate = 16000;
         public const int Frame = 640;                         // 40 ms
-        public const int Slots = 8;                           // 320 ms, longer than a slow tick
+        public const int Slots = 12;                          // 480 ms, longer than a slow tick
         public const int SlotBytes = 8 + Frame * 2;
         public const int MapBytes = 16 + Slots * SlotBytes;
         public const int Magic = 0x534C4838;                  // the ring, not the old one-slot map
@@ -80,8 +80,8 @@ namespace RDR2Coop.Net
     // length. A longer hole is counted and skipped, so a stall cannot pile up.
     public sealed class SpeechPlay
     {
-        public const int Prime = 3;
-        public const int Fill = 2;
+        public const int Prime = 4;
+        public const int Fill = 4;
         readonly SortedDictionary<uint, byte[]> _q = new SortedDictionary<uint, byte[]>();
         uint _next;
         bool _primed;

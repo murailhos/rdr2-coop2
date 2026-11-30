@@ -15,6 +15,7 @@ server only routes packets (it never reads positions or NPC data):
   Action -> the player named in `to` (something done to their NPC, e.g. a hogtie)
   Notice -> one player (`to`) or everyone else (enRage news, nemesis lists)
   EntityLook -> every other player (an NPC's or horse's full look)
+  Speech -> every other player (a slice of the host's speakers during mission dialogue)
   Roster -> sent by the server whenever someone joins or leaves
 
 Joining: Hello(version, prefer_host, name) -> Challenge(nonce) -> Auth(HMAC-SHA256
@@ -64,7 +65,7 @@ MAX_NAME = 32
 QUERY, ANSWER, QUERY_SIZE = b"RDCQ", b"RDCA", 160
 DEFAULT_LIST_SERVER = "https://rdr2coop-rooms.beese.workers.dev"   # the online room list (list-server/)
 
-HELLO, CHALLENGE, AUTH, WELCOME, REJECT, STATE, BYE, WORLD, HIT, ROSTER, PARTY, APPEARANCE, OBJECTIVES, ACTION, NOTICE, ENTITY_LOOK = range(1, 17)
+HELLO, CHALLENGE, AUTH, WELCOME, REJECT, STATE, BYE, WORLD, HIT, ROSTER, PARTY, APPEARANCE, OBJECTIVES, ACTION, NOTICE, ENTITY_LOOK, SPEECH = range(1, 18)
 GUEST, HOST = 0, 1
 
 
@@ -160,11 +161,11 @@ class Relay:
             return [(self.welcome(player), addr)]
         if ptype == BYE:
             return self.drop(player, "left")
-        if ptype not in (STATE, WORLD, HIT, PARTY, APPEARANCE, OBJECTIVES, ACTION, NOTICE, ENTITY_LOOK):
+        if ptype not in (STATE, WORLD, HIT, PARTY, APPEARANCE, OBJECTIVES, ACTION, NOTICE, ENTITY_LOOK, SPEECH):
             return []
 
         out = header(ptype, player.id, to) + body
-        if ptype in (STATE, WORLD, PARTY, APPEARANCE, OBJECTIVES, ENTITY_LOOK) or (ptype == NOTICE and to == BROADCAST):
+        if ptype in (STATE, WORLD, PARTY, APPEARANCE, OBJECTIVES, ENTITY_LOOK, SPEECH) or (ptype == NOTICE and to == BROADCAST):
             return self.to_all(out, except_addr=addr)
         # HIT, ACTION: to the one player named in `to`
         target = next((p for p in self.players.values() if p.id == to and p is not player), None)

@@ -4,6 +4,13 @@ Servers and players must run the same protocol version; when it changes, update
 the server's relay.py together with the mod.
 
 ## Unreleased
+- Arriving at a story objective (the saloon door) advances the checkpoint
+  while the script keeps running. The 4 s hold ended and her last line was
+  the mission prompts scan: that closed her. The tick now stays quiet for
+  twenty seconds, prompts are not scanned in that window, and the recorder
+  does not ask about script people. Her speakers stay open for a longer
+  hangover, fill more missing frames with silence, and treat a conversation
+  turn as a live line so the subtitle and the voice go out together.
 - A line she is speaking is sent once, with who is talking, the line's id,
   and the checkpoint it belongs to. The other screen draws it with the game's
   HUD text and the subtitle speaker colour, centred at the bottom, and takes

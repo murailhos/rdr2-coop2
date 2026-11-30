@@ -155,6 +155,15 @@ namespace RDR2Coop.Mod
             return true;
         }
 
+        // A checkpoint that advances without stopping the script leaves the same
+        // handles in the slots. Asking about them then is what closed her at the saloon.
+        public void PauseNatives(long now, int ms)
+        {
+            long until = now + ms;
+            for (int i = 0; i < _active.Count; i++)
+                if (_active[i].NativesAt < until) _active[i].NativesAt = until;
+        }
+
         void Begin(long now, uint hash)
         {
             int count = Count(hash, out int size, out int sp);
@@ -175,7 +184,8 @@ namespace RDR2Coop.Mod
             if (count <= 0 || !ReadAll(r.Hash, count)) { End(now, r, count == 0 ? "it stopped" : "reading failed (it was stopping)"); return; }
             var changed = r.Tape.Changes(now, _buf, count);
             if (r.Name == "?") return;   // a script that isn't a story mission: its values aren't asked about (27 Oct: a crash 1 min into recording them)
-            if (now < r.NativesAt || MissionProbe.InMissionScene || MissionProbe.RestartHold || MissionProbe.SceneSettling) return;
+            if (now < r.NativesAt || MissionProbe.InMissionScene || MissionProbe.RestartHold
+                || MissionProbe.SceneSettling || MissionProbe.EntityHold) return;
             Label(now, r, changed, partnerOf, LabelsPerRead);
             Deaths(now, r, partnerOf);
         }

@@ -627,6 +627,11 @@ namespace RDR2Coop.Mod
         {
             long now = _clock.ElapsedMilliseconds;
             _missionProbe.Tick(now);   // before the join: a cutscene on the first frames holds it
+            if (MissionProbe.CheckpointMoved)
+            {
+                MissionProbe.CheckpointMoved = false;
+                _missionRec?.PauseNatives(now, 20000);
+            }
             // His own story script starting while he is waiting on her fail is the
             // same fragile frame. The ride's first start is not.
             if (MissionProbe.ScriptStarted && _posse.WaitingOnFail) MissionProbe.HoldRestart();

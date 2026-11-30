@@ -304,25 +304,26 @@ namespace RDR2Coop.Mod
         }
 
         // Arthur, or Lenny (and the other named riders) while a line is actually
-        // playing. The room stays off the wire between lines. Mouths use the
-        // same two peds. This does not ask every ped in the conversation.
+        // playing. Scripted mission lines often sit in a conversation without
+        // IS_ANY_SPEECH_PLAYING. The room stays off the wire between lines.
         void ShareLine(ServerLink link, int myPed, long now)
         {
             if (now - _lipsMs < 400 || myPed == 0) return;
             _lipsMs = now;
+            AskSpeechText();
             bool player = false;
             int other = 0;
             string cap = null;
             try
             {
-                player = AUDIO.IS_ANY_SPEECH_PLAYING(myPed);
+                player = LineLive(myPed);
                 other = SpeakerNear(myPed);
                 if (player) cap = CaptionOf(myPed, true);
                 else if (other != 0) cap = CaptionOf(other, false);
             }
             catch (Exception) { cap = null; player = false; other = 0; }
             bool live = player || other != 0;
-            if (live) _heardUntil = now + 800;
+            if (live) _heardUntil = now + 1500;
             Heard = live || unchecked(now - _heardUntil) < 0;
             var who = new List<PossePlay.Speaker>();
             if (other != 0)
@@ -405,6 +406,15 @@ namespace RDR2Coop.Mod
             if (wire != null && link != null) link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, wire);
         }
 
+        // A line is live: ambient speech, scripted speech, or a conversation turn.
+        static bool LineLive(int ped)
+        {
+            if (ped == 0) return false;
+            if (AUDIO.IS_ANY_SPEECH_PLAYING(ped)) return true;
+            if (AUDIO.IS_SCRIPTED_SPEECH_PLAYING((ulong)ped)) return true;
+            return AUDIO._IS_PED_IN_ANY_CONVERSATION(ped, false);
+        }
+
         // Lenny, Dutch, Molly, or someone riding in Arthur's group. A stranger
         // talking in the street does not open her speakers.
         static int SpeakerNear(int myPed)
@@ -420,7 +430,7 @@ namespace RDR2Coop.Mod
                 seen++;
                 uint model = ENTITY.GET_ENTITY_MODEL(h);
                 bool voice = VoiceModel(model) || PED.IS_PED_GROUP_MEMBER(h, group, false);
-                if (voice && AUDIO.IS_ANY_SPEECH_PLAYING(h)) return h;
+                if (voice && LineLive(h)) return h;
             }
             return 0;
         }
@@ -536,16 +546,17 @@ namespace RDR2Coop.Mod
             ulong raw = SpeechValue(0x4A98E228A936DBCC, ped);
             ulong alt = raw == 0 ? SpeechValue(0x6BFFB7C276866996, ped) : 0;
             string text = Words(raw) ?? Words(alt);
+            if (text == null && raw != 0) text = WordsAgain((uint)raw);
+            if (text == null && alt != 0) text = WordsAgain((uint)alt);
             string resolved = text != null && PossePlay.IsLabelKey(text) ? ResolveLabel(text) : null;
             text = PossePlay.Spoken(text, resolved);
             if (text == null)
             {
-                AskSpeechText();
                 if (_capMiss == 0) CoopScript.Log("caption: the line has no subtitle text (" + raw.ToString("X") + " " + alt.ToString("X") + ")");
                 if (_capMiss < 3) _capMiss++;
                 return null;
             }
-            _spokenId = raw <= uint.MaxValue ? (uint)raw : alt <= uint.MaxValue && alt != 0 ? (uint)alt : Fnv(text);
+            _spokenId = raw <= uint.MaxValue && raw != 0 ? (uint)raw : alt <= uint.MaxValue && alt != 0 ? (uint)alt : Fnv(text);
             if (text.StartsWith("cap ")) text = text.Substring(4);
             _capMiss = 0;
             string who = CastName(ped, player);
@@ -587,9 +598,19 @@ namespace RDR2Coop.Mod
             _textMission = mission;
             try
             {
-                if (HUD._DOES_TEXT_BLOCK_EXIST(mission)) HUD.TEXT_BLOCK_REQUEST(mission);
-                string aud = mission + "aud";
-                if (HUD._DOES_TEXT_BLOCK_EXIST(aud)) HUD.TEXT_BLOCK_REQUEST(aud);
+                string[] names =
+                {
+                    mission, mission + "aud", mission + "_aud",
+                    mission.ToUpperInvariant(), mission.ToUpperInvariant() + "AUD",
+                };
+                // saloon1's dialogue keys are SAL1_*: that block name is short.
+                if (mission.Equals("saloon1", StringComparison.OrdinalIgnoreCase))
+                {
+                    names = new[] { "saloon1", "saloon1aud", "SAL1", "SAL1AUD", "saloon1_aud" };
+                }
+                for (int i = 0; i < names.Length; i++)
+                    if (!string.IsNullOrEmpty(names[i]) && HUD._DOES_TEXT_BLOCK_EXIST(names[i]))
+                        HUD.TEXT_BLOCK_REQUEST(names[i]);
             }
             catch (Exception) { }
         }
@@ -599,6 +620,22 @@ namespace RDR2Coop.Mod
             uint h = 2166136261;
             for (int i = 0; i < s.Length; i++) h = (h ^ s[i]) * 16777619;
             return h == 0 ? 1 : h;
+        }
+
+        // After the text block has had a moment to load, try the hash again.
+        static string WordsAgain(uint hash)
+        {
+            if (hash == 0) return null;
+            string known = HashText(hash);
+            if (Sentence(known)) return known;
+            string label = LabelOf(hash);
+            if (Sentence(label)) return label;
+            if (!string.IsNullOrEmpty(label) && PossePlay.IsLabelKey(label))
+            {
+                string line = ResolveLabel(label);
+                if (Sentence(line)) return line;
+            }
+            return null;
         }
 
         static string HashText(uint hash)
@@ -767,7 +804,8 @@ namespace RDR2Coop.Mod
         {
             if (ped == 0) return;
             PED._REQUEST_PED_FACIAL_MOOD_THIS_FRAME(ped, (uint)_mood, 6);
-            PED.SET_FACIAL_IDLE_ANIM_OVERRIDE(ped, "mood_talking_normal", "face_human@gen_male@base");
+            try { PED.SET_FACIAL_IDLE_ANIM_OVERRIDE(ped, "mood_talking_normal", "face_human@gen_male@base"); }
+            catch (Exception) { }
         }
 
         void ClearFace()
