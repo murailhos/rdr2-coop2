@@ -1265,7 +1265,7 @@ namespace RDR2Coop.Mod
             if (owner != myId && _remotes.TryGetValue(owner, out var area) && area.HasLast)
                 ShareWanted(area.Last, now);
             Trace("tick: party");
-            _party.Tick(_link, TableGames.Busy ? null : hostState, now);   // at a table: no fading or fetching us
+            _party.Tick(_link, TableGames.Busy ? null : hostState, now, _down.IsDown);   // at a table: no fading or fetching us
             _assist.MayStart = _party.MayStartMission;
             Trace("tick: cutscenes");
             if (_link.IAmHost) _cutscenes.HostTick(_link, _owned, _missionProbe.Running ?? MissionProbe.TestMission, _party.IsHosting, now);

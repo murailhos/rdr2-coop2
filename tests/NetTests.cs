@@ -4114,6 +4114,12 @@ static class NetTests
         Check(!gate.Has(1) && !gate.CanStart(new byte[] { 1, 2 }), "a finished mission asks again");
         var here = new Vec3(0, 0, 0);
         Check(PossePlay.SharesGround(here, new Vec3(3.9f, 0, 0)) && !PossePlay.SharesGround(here, new Vec3(PossePlay.BesideMetres, 0, 0)), "inside the posse's gap, not on the line");
+        Check(PossePlay.HostArrived(true, false, 500f), "a host fade that lands far is one arrival");
+        Check(!PossePlay.HostArrived(true, true, 500f), "still faded: the guest stays put");
+        Check(!PossePlay.HostArrived(false, false, 800f), "a jump that never faded is not the host's travel");
+        Check(!PossePlay.HostArrived(true, false, 40f) && PossePlay.HostArrived(true, false, PossePlay.TravelMetres), "200 m after the fade is the arrival");
+        var card = PossePlay.RecapLine(new PossePlay.Recap { Mission = "SAL1", Seconds = 90, Cents = 100, Honor = 1, Kills = 2, Heads = 1, Rank = "GOLD" });
+        Check(PossePlay.AlreadyShared(card, card) && !PossePlay.AlreadyShared(null, card) && !PossePlay.AlreadyShared(card, ""), "a card already shared is not shown again");
     }
 
     static void LookStability()

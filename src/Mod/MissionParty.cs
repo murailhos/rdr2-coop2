@@ -36,6 +36,9 @@ namespace RDR2Coop.Mod
         int _lastCash = -1;
         readonly Random _rng = new Random();
         bool _rejoin;          // our last session ended while we were in a party: the next invite is a reconnect
+        bool _sawHostFade;
+        Vec3 _fadeFrom;
+        bool _travelDue;       // the host's fade landed far away: bring us once, after it ends
 
         public bool IsMember => _mode == Mode.Member;
         public bool Near { get; private set; }   // a member within reach of the host (not asked to come over first)
@@ -199,7 +202,8 @@ namespace RDR2Coop.Mod
         }
 
         // hostState: the host's latest state (null if we have none yet).
-        public void Tick(ServerLink link, PlayerState? hostState, long now)
+        // guestDown: this player is down, so a travel bring waits until they are up.
+        public void Tick(ServerLink link, PlayerState? hostState, long now, bool guestDown = false)
         {
             if (HostWorld.Swapping) return;   // the host's story is being swapped in: the screen and the player are the restore's
             bool story = MissionProbe.StoryMission || (hostState.HasValue && (hostState.Value.Flags & StateFlags.InMission) != 0);
@@ -219,7 +223,7 @@ namespace RDR2Coop.Mod
                     CoopScript.Log($"party {_partyId}: shared ${share / 100.0:0.00}");
                 }
                 _lastCash = cash;
-                return;
+                return;   // this game is the host: a guest's travel does not move it
             }
             if (link.IAmHost)
             {
@@ -235,6 +239,10 @@ namespace RDR2Coop.Mod
             var host = hostState.Value;
             // A host who's down or dead isn't in a cutscene, whatever their screen shows: we stay free to revive them.
             bool hostHidden = (host.Flags & (StateFlags.InCutscene | StateFlags.ScreenFaded)) != 0 && (host.Flags & (StateFlags.Downed | StateFlags.Dead)) == 0;
+            bool hostFaded = (host.Flags & StateFlags.ScreenFaded) != 0 && (host.Flags & (StateFlags.Downed | StateFlags.Dead)) == 0;
+            if (hostFaded && !_sawHostFade) _fadeFrom = host.Position;
+            if (PossePlay.HostArrived(_sawHostFade, hostFaded, Vec3.Distance(_fadeFrom, host.Position))) _travelDue = true;
+            _sawHostFade = hostFaded;
             var me = Game.Player.Character;
             bool far = me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > FarDistance;
             Near = !far;
@@ -246,7 +254,7 @@ namespace RDR2Coop.Mod
             bool heldBack = story && !MayStartMission;
             bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted && !heldBack);
             _goNow = false;
-            if (wanted && !go)
+            if (wanted && !go && !_travelDue)
             {
                 if (heldBack) return;   // Y readies them; the mission is not fetched yet
                 if (_prompt.Asking && now - _lastSay > 2500)   // keep the question on screen: other subtitles would replace it
@@ -271,11 +279,29 @@ namespace RDR2Coop.Mod
             {
                 // The cutscene or transition is over: join the host, then show.
                 // Not until both have readied: the mission does not fetch them early.
-                if (!heldBack && me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host)) MoveTo(host, link);
+                // A fast travel waits while this player is down.
+                bool waitTravel = _travelDue && (guestDown || TravelHeld());
+                if (!heldBack && !waitTravel && me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host))
+                {
+                    if (MoveTo(host, link)) _travelDue = false;
+                }
                 Show();
                 return;
             }
             if (RequireAfterScene(host, me, link, now)) return;
+            if (_travelDue && !hostHidden)
+            {
+                // After the host has arrived. Not during the fade, a hold, or the release tick.
+                if (TravelHeld()) return;
+                if (guestDown) return;
+                if (SnowBlocked(host)) { _travelDue = false; return; }
+                if (MoveTo(host, link))
+                {
+                    _travelDue = false;
+                    Say($"Co-op: {link.NameOf(_host)} travelled. You're with them.");
+                }
+                return;
+            }
             if (heldBack) return;
             if (far && !SnowBlocked(host))
             {
@@ -286,6 +312,10 @@ namespace RDR2Coop.Mod
                 Say($"Co-op: brought you back to {link.NameOf(_host)}");
             }
         }
+
+        static bool TravelHeld() =>
+            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+            || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
 
         void Hide()
         {

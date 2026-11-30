@@ -28,6 +28,7 @@ namespace RDR2Coop.Mod
         PossePlay.Recap _card;
         int _cardUntil;
         string _recapLine;
+        string _sharedCard;
         int _recapAgain;
         PossePlay.Fail _fail;
         int _failUntil;
@@ -81,9 +82,14 @@ namespace RDR2Coop.Mod
             _partnerUp = partnerUp;
             if (link.IAmHost && _recapAgain != 0 && unchecked(Environment.TickCount - _recapAgain) >= 0)
             {
-                _recapAgain = 0;
-                if (!string.IsNullOrEmpty(_recapLine))
+                bool showing = _cardUntil != 0 && unchecked(Environment.TickCount - _cardUntil) < 0
+                    && !string.IsNullOrEmpty(_recapLine);
+                if (showing)
+                {
+                    _recapAgain = Environment.TickCount + 5000;
                     link.SendNotice(Protocol.Broadcast, NoticeKind.Atmosphere, _recapLine);
+                }
+                else _recapAgain = 0;
             }
             bool quiet = MissionProbe.InMissionScene || MissionProbe.HostQuiet || MissionProbe.SceneSettling;
             if (!link.IAmHost) DrainCue(link, puppets, speech);
@@ -259,6 +265,8 @@ namespace RDR2Coop.Mod
             if (PossePlay.TryRecap(text, out card))
             {
                 if (from != link.HostId || link.IAmHost) return;
+                if (PossePlay.AlreadyShared(_sharedCard, text)) return;
+                _sharedCard = text;
                 _card = card;
                 _cardUntil = Environment.TickCount + PossePlay.ShowMs;
                 CoopScript.Log("mission complete: " + card.Mission + " " + card.Rank);
@@ -358,6 +366,7 @@ namespace RDR2Coop.Mod
             _cardUntil = 0;
             _recapAgain = 0;
             _recapLine = null;
+            _sharedCard = null;
             _failUntil = 0;
             _failPending = false;
             _failHeld = false;

@@ -5,6 +5,9 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A host fast travel brings the guest once, after the fade ends and the host has arrived. It waits if the guest is down, and it does not run on a hold or the release tick. A guest's own travel does not move the host.
+- The guest shows the host's mission complete card when that card has not already been shared. The same card is left as it is.
+
 - A whistle they already send brings the horse they left standing. It is not called during a hold or on the release tick.
 - Lawmen and witnesses follow the wanted score already on the player state, so both screens show the same pursuit. Lawmen already after the local player stay on them. A clear, an older packet, and a story mission do not start one.
 - A horse's saddle stays the look already on the horse packet. Its outfit is applied only when that same horse's world row already carries one.

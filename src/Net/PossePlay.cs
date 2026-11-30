@@ -14,6 +14,7 @@ namespace RDR2Coop.Net
     {
         public const float WarnMetres = 75f;   // RDO's "return to the mission area" starts here
         public const float BesideMetres = 4f;  // how far beside the host a second player is set, clear of them
+        public const float TravelMetres = 200f;   // a fade that lands at least this far is a fast travel
         public const int WarnMs = 10000;       // then the guest is set back on their horse beside the host
         public const int ShowMs = 14000;       // the completion card stays up about as long as Online's
         public const int HeadBone = 21030;     // SKEL_Head
@@ -23,6 +24,16 @@ namespace RDR2Coop.Net
 
         // Inside the gap the party already leaves beside the host. Those two do not shove.
         public static bool SharesGround(Vec3 a, Vec3 b) => Vec3.Distance(a, b) < BesideMetres;
+
+        // The fade has ended and they are a long way from where it started.
+        // Still black, a short fade, or a jump that never faded is not an arrival.
+        // The guest watches the host. A guest's own jump is not this.
+        public static bool HostArrived(bool wasFaded, bool fadedNow, float metres) =>
+            wasFaded && !fadedNow && metres >= TravelMetres;
+
+        // The same recap line is the card they already have. A different line is a new card.
+        public static bool AlreadyShared(string have, string line) =>
+            !string.IsNullOrEmpty(line) && have == line;
 
         public static bool BringBack(bool mission, float metres, long warnedMs) =>
             Warn(mission, metres) && warnedMs >= WarnMs;
