@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A partner who is down or dead does not keep firing.
+
 - A choice does not appear for a line that was not shown.
 
 - A partner who is dead lies where they are, the same as one who is down.

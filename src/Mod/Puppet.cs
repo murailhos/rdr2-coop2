@@ -221,7 +221,6 @@ namespace RDR2Coop.Mod
             if (WaitingHorses.TimeUp(_horse)
                 && !(Visuals.Horses && (Cutscenes.Playing || MissionProbe.InMissionScene)))
                 DeleteHorse();   // ten minutes unridden, but not while their scene is playing and the horse is meant to wait
-            _aim.ShowShots(_ped, s);
             if (PartyDown.OnGround(s.Flags))
             {
                 if (_wasMounted && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
@@ -236,6 +235,7 @@ namespace RDR2Coop.Mod
                 }
                 return;
             }
+            _aim.ShowShots(_ped, s);
             if (vehicle != 0)
             {
                 if (_wasMounted) Dismount();
