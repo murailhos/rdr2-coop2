@@ -78,6 +78,7 @@ static class NetTests
         Run("vehicles + seats round trip, a full snapshot fits one packet", VehiclesRoundTrip);
         Run("vehicle selector: players' first, then carriers, then nearest", VehicleSelectorOrder);
         Run("world buffer blends vehicles incl. rotation", WorldBufferVehicles);
+        Run("world buffer keeps a wagon through a missed packet", WorldBufferVehicleDrops);
         Run("authority: alone, host first, lowest id, hysteresis", AuthorityBasics);
         Run("authority: chains end on the real owner, never loop", AuthorityChains);
         Run("authority: a paused (silent) player never owns; a chain ending on one gives you your own area", AuthorityAway);
@@ -3955,6 +3956,24 @@ static class NetTests
         var v = b.SampleVehicles(1075)[0];
         Near(v.Position.X, 5, "halfway");
         Check(Math.Abs(Math.Abs(v.Rotation.Z) - 180) < 0.5f, "yaw blends across 180: " + v.Rotation.Z);
+    }
+
+    static WorldSnapshot VSnap(uint seq, params VehicleState[] vs) =>
+        new WorldSnapshot { Seq = seq, Vehicles = new System.Collections.Generic.List<VehicleState>(vs) };
+
+    static void WorldBufferVehicleDrops()
+    {
+        var b = new WorldBuffer(delayMs: 0);
+        b.Push(VSnap(1, Veh(30, 0), Veh(31, 5)), 1000);
+        b.Push(VSnap(2, Veh(30, 1)), 1050);
+        Check(b.SampleVehicles(1060).Exists(e => e.Id == 31), "one missing packet keeps the wagon");
+        b.Push(VSnap(3, Veh(30, 1)), 1100);
+        Check(b.SampleVehicles(1110).Exists(e => e.Id == 31), "the next packet also lacks it: it stays");
+        b.Push(VSnap(4, Veh(30, 1)), 1150);
+        b.Push(VSnap(5, Veh(30, 1)), 1200);
+        b.Push(VSnap(6, Veh(30, 1)), 1250);
+        var gone = b.SampleVehicles(1260);
+        Check(gone.Count == 1 && gone[0].Id == 30, "gone after it has been missing from several packets");
     }
 
     static void TrainsRoundTrip()

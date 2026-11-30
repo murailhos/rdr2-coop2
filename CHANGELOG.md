@@ -5,6 +5,8 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- A wagon or a boat missing from a few world packets stays where it was. It leaves once those packets have all gone by without it.
+
 - An NPC missing from a few world packets stays where they were. They leave once those packets have all gone by without them. At the barber, the tailor, the gunsmith, or the stable, the position that goes out is the door, and the other screen is not faded in.
 
 - The weapon on the state packet is the one in the hand, not the one in the holster. The aim pose on that same packet still raises the gun. A tackle is a pose bit, and the other screen shows that player taking the hold.

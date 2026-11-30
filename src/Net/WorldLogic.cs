@@ -220,6 +220,7 @@ namespace RDR2Coop.Net
             if (i < 0) return _buffer[0].Vehicles.Values.ToList();
 
             var a = _buffer[i];
+            var shown = new HashSet<ushort>();
             if (i == _buffer.Count - 1)
             {
                 float ahead = Math.Min(t - a.ArrivedMs, _maxExtrapolateMs) / 1000f;
@@ -228,7 +229,9 @@ namespace RDR2Coop.Net
                     var s = e;
                     if ((s.Flags & VehicleFlags.Destroyed) == 0) s.Position = s.Position + s.Velocity * ahead;
                     result.Add(s);
+                    shown.Add(s.Id);
                 }
+                if (i > 0) KeepRecentVehicles(_buffer, i, shown, result, MissedPackets);
                 return result;
             }
 
@@ -236,7 +239,7 @@ namespace RDR2Coop.Net
             float f = (t - a.ArrivedMs) / (float)Math.Max(1, b.ArrivedMs - a.ArrivedMs);
             foreach (var vb in b.Vehicles.Values)
             {
-                if (!a.Vehicles.TryGetValue(vb.Id, out var va) || va.Model != vb.Model) { result.Add(vb); continue; }
+                if (!a.Vehicles.TryGetValue(vb.Id, out var va) || va.Model != vb.Model) { result.Add(vb); shown.Add(vb.Id); continue; }
                 var s = vb;
                 s.Position = Vec3.Lerp(va.Position, vb.Position, f);
                 s.Velocity = Vec3.Lerp(va.Velocity, vb.Velocity, f);
@@ -244,8 +247,18 @@ namespace RDR2Coop.Net
                                       Interpolator.LerpAngle(va.Rotation.Y, vb.Rotation.Y, f),
                                       Interpolator.LerpAngle(va.Rotation.Z, vb.Rotation.Z, f));
                 result.Add(s);
+                shown.Add(s.Id);
             }
+            KeepRecentVehicles(_buffer, i + 1, shown, result, MissedPackets);
             return result;
+        }
+
+        // A wagon or a boat left out of a few snapshots stays. Absent from all of those, it left.
+        static void KeepRecentVehicles(List<Entry> buffer, int newest, HashSet<ushort> shown, List<VehicleState> result, int back)
+        {
+            for (int j = newest - 1; j >= 0 && j >= newest - back; j--)
+                foreach (var e in buffer[j].Vehicles.Values)
+                    if (shown.Add(e.Id)) result.Add(e);
         }
     }
 
