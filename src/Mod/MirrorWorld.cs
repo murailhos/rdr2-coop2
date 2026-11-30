@@ -932,7 +932,16 @@ namespace RDR2Coop.Mod
                     if (now - m.LastTaskMs < 500) break;
                     m.LastTaskMs = now;
                     int grappler = 0;
-                    if (puppets != null && puppets.TryGetValue(_ownerId, out var owner) && owner.Exists) grappler = owner.Handle;
+                    float nearest = 4f;
+                    if (puppets != null)
+                        foreach (var p in puppets.Values)
+                            if (p.Tackling && p.Exists)
+                            {
+                                float d = p.Position.DistanceTo(at);
+                                if (d < nearest) { nearest = d; grappler = p.Handle; }
+                            }
+                    if (grappler == 0 && puppets != null && puppets.TryGetValue(_ownerId, out var ownerPuppet) && ownerPuppet.Exists)
+                        grappler = ownerPuppet.Handle;
                     if (Peds.Exists(grappler))
                     {
                         if (Peds.Position(grappler).DistanceTo(at) > 2.5f)

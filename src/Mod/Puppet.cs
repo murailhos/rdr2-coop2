@@ -40,6 +40,7 @@ namespace RDR2Coop.Mod
         readonly PuppetAim _aim = new PuppetAim();   // their aim and shots (AimShots.cs)
         public readonly Carrying Carried = new Carrying();   // what they carry (Carrying.cs)
 
+        public bool Tackling { get; set; }
         public bool Exists => Peds.Exists(_ped);
         public Vector3 Position => Peds.Position(_ped);
 
@@ -258,6 +259,7 @@ namespace RDR2Coop.Mod
             else if (!MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene
                 && PED.IS_PED_ON_MOUNT(_ped))
                 Dismount();   // the scene left them in the saddle; the state says they got off
+            if ((s.Pose & PoseFlags.Tackling) != 0 && ShowTackle(s, now)) return;
             // One order at a time on foot: their scenario (they stand still by it), else a move that has
             // started, else their aim, else plain following. Skipping stance and aim meanwhile is safe: both reset after a pause.
             if (now < _upperUntil) return;   // smoke or guitar: that upper-body task stays, and they are not steered
@@ -273,6 +275,38 @@ namespace RDR2Coop.Mod
         {
             bone = 0;
             return _catchHits && Exists ? Peds.TakeTrapped(_ped, 0, myPed, out bone, ignoreAlso) : 0;
+        }
+
+        bool _tackling;
+        long _tackleMs;
+        static uint _grappleHash;
+
+        // Their lunge, on this screen. Not during a hold: that tick does not take a new native.
+        bool ShowTackle(PlayerState s, long now)
+        {
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return _tackling && now - _tackleMs < 700;
+            if (_tackling && now - _tackleMs < 700) return true;
+            int victim = 0;
+            float best = 2.2f;
+            int me = PLAYER.PLAYER_PED_ID();
+            var at = Peds.Position(_ped);
+            foreach (int h in EntityScan.Peds(new[] { at }, best))
+            {
+                if (h == _ped || h == me || !Peds.Exists(h) || ENTITY.IS_ENTITY_DEAD(h) || !PED.IS_PED_HUMAN(h)) continue;
+                float d = Peds.Position(h).DistanceTo(at);
+                if (d >= best) continue;
+                best = d;
+                victim = h;
+            }
+            if (victim == 0) return false;
+            if (_grappleHash == 0) _grappleHash = MISC.GET_HASH_KEY("AR_GRAPPLE_FRONT_FROM_FRONT");
+            PED.SET_PED_CAN_RAGDOLL(victim, true);
+            TASK.TASK_PUT_PED_DIRECTLY_INTO_GRAPPLE(_ped, victim, _grappleHash, 0.2f, 0f, false, 0);
+            _tackling = true;
+            _tackleMs = now;
+            return true;
         }
 
         void FollowMounted(PlayerState s, long now)

@@ -44,6 +44,7 @@ namespace RDR2Coop.Net
         Diving = 128,      // a dive: into water, or the sprinting dive (0.9.0-beta.8.4; older versions ignore it)
         Evading = 256,     // diving out of the way of a horse, wagon or train
         Cover = 512,       // in cover: one enter and one leave, not a walk through the wall
+        Tackling = 1024,   // a lunge or a hold; older builds ignore the bit
     }
 
     [Flags]

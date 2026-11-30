@@ -1055,6 +1055,7 @@ namespace RDR2Coop.Mod
                 // The weapon in their hand (the author: "add the showing of the weapons").
                 if (r.Last.Weapon != 0 && r.Last.Weapon != r.LoggedWeapon) { r.LoggedWeapon = r.Last.Weapon; Log($"{_link.NameOf(kv.Key)} holds weapon {r.Last.Weapon:X8}"); }
                 if ((r.Last.Pose & PoseFlags.Aiming) != 0 && !r.LoggedAim) { r.LoggedAim = true; Log($"{_link.NameOf(kv.Key)} aims (weapon {r.Last.Weapon:X8}; their stand-in holds {Peds.CurrentWeapon(r.Puppet.Handle):X8})"); }
+                r.Puppet.Tackling = (st.Pose & PoseFlags.Tackling) != 0;
                 if (r.Last.Weapon != r.AppliedWeapon && now - r.WeaponTryMs > 300)
                 {
                     r.WeaponTryMs = now;
@@ -1466,10 +1467,8 @@ namespace RDR2Coop.Mod
             }
             else NoteSpeed(me.Velocity.Length(), now);
             _ride.Fill(ref s);   // behind a partner on their horse: sent on foot, RidingWith set
-            s.Weapon = WeaponInHand(me.Handle);
             s.Health = _partyList.Health(me.Handle, now);
             s.Pose |= Stance.Read(me.Handle, now);
-            AimSender.Capture(ref s, horse != null && horse.Exists() ? horse.Handle : 0);
             if (Visuals.Wear) Wear.Ours(me.Handle, now, ref s);
             if (Visuals.Emotes) s.Scenario = Emotes.Ours(me.Handle, now);
             Carrying.Capture(me.Handle, s.Mounted ? horse.Handle : 0, ref s, now);
@@ -1493,6 +1492,10 @@ namespace RDR2Coop.Mod
                 s.HorseHealth = _sentState.HorseHealth;
                 s.HorseStamina = _sentState.HorseStamina;
                 s.Wanted = _sentState.Wanted;
+                s.Weapon = _sentState.Weapon;
+                s.Shots = _sentState.Shots;
+                s.AimAt = _sentState.AimAt;
+                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling));
             }
             else
             {
@@ -1503,6 +1506,15 @@ namespace RDR2Coop.Mod
                 }
                 try { s.Wanted = WantedShare.Pack(LAW.GET_WANTED_SCORE(PLAYER.PLAYER_ID())); }
                 catch (Exception) { s.Wanted = _sentState.Wanted; }
+                s.Weapon = WeaponInHand(me.Handle);
+                AimSender.Capture(ref s, horse != null && horse.Exists() ? horse.Handle : 0);
+                try
+                {
+                    bool onHorse = horse != null && horse.Exists();
+                    if (BrawlStrike.Send(onHorse, PED.GET_MELEE_TARGET_FOR_PED(me.Handle) != 0, Lunging(me.Handle), Grappling(me.Handle)))
+                        s.Pose |= PoseFlags.Tackling;
+                }
+                catch (Exception) { }
             }
             NoteHands(me.Handle);
             return s;
@@ -1650,12 +1662,36 @@ namespace RDR2Coop.Mod
             Log("other mods: speed cap off");
         }
 
-        // The weapon in our hand (unarmed, or one in a holster, counts as none).
+        // The weapon actually in the hand. A gun in the holster is not one.
+        // Not called on a hold tick.
         static unsafe uint WeaponInHand(int ped)
         {
+            uint unarmed = MISC.GET_HASH_KEY("WEAPON_UNARMED");
+            try
+            {
+                uint held = WEAPON._GET_PED_CURRENT_HELD_WEAPON(ped);
+                if (held != 0 && held != unarmed) return held;
+                if (!WEAPON.IS_PED_ARMED(ped, 7)) return 0;
+            }
+            catch (Exception) { }
             uint w = 0;
             if (!WEAPON.GET_CURRENT_PED_WEAPON(ped, &w, true, 0, false)) return 0;
-            return w == MISC.GET_HASH_KEY("WEAPON_UNARMED") ? 0 : w;
+            return w == unarmed ? 0 : w;
+        }
+
+        static bool Lunging(int ped)
+        {
+            if (ped == 0) return false;
+            int[] bits = { 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096 };
+            for (int i = 0; i < bits.Length; i++)
+                if (PED.IS_PED_PERFORMING_MELEE_ACTION(ped, bits[i], 0)) return true;
+            return false;
+        }
+
+        static bool Grappling(int ped)
+        {
+            int target = PED.GET_MELEE_TARGET_FOR_PED(ped);
+            return target != 0 && PED.GET_PED_IS_BEING_GRAPPLED(target) && PED._GET_PED_GRAPPLER(target) == ped;
         }
 
         void OnKeyDown(object sender, KeyEventArgs e)

@@ -86,5 +86,10 @@ namespace RDR2Coop.Net
         }
 
         public static bool Again(long now, long lastMs) => lastMs == 0 || now - lastMs >= 700;
+
+        // The pose bit. Mounted players do not tackle. A lunge or a hold on the
+        // ped they are aimed at is the tackle the other game should show.
+        public static bool Send(bool mounted, bool hasTarget, bool lunging, bool grappling) =>
+            !mounted && hasTarget && (lunging || grappling);
     }
 }
