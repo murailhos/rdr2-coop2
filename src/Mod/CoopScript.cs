@@ -45,6 +45,7 @@ namespace RDR2Coop.Mod
             public Appearance MountLook;   // their own horse's look (saddle, coat...)
             public bool HasMountLook;
             public uint AppliedMountLook;
+            public long MountLookMs = long.MinValue / 2;
             public uint AppliedMountOutfit;
             public int AppliedMountHorse;
             public long BindSince;
@@ -1022,8 +1023,11 @@ namespace RDR2Coop.Mod
             bool shop = shopHeld ? _shopOpen : ShopOpen();
             if (shop) _shopOpen = true;
             else if (_shopOpen) { _shopOpen = false; _lookSender.Resend(); }
-            // Our look, when it changes (and every 15 s for anyone who joined late).
-            if (!shop && !MissionProbe.InMissionScene && now - _lastLookCheck > 2000)
+            // Our look, when it changes (and every few seconds, so clothes and facial hair stay matched).
+            // Not on a hold: capturing the look is a native.
+            bool lookHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!shop && !lookHeld && now - _lastLookCheck > 2000)
             {
                 _lastLookCheck = now;
                 var look = Looks.Capture(me.Handle);
@@ -1036,7 +1040,7 @@ namespace RDR2Coop.Mod
             }
 
             // Our own horse's look, while we ride it (a horse's look is an EntityLook with id 0).
-            if (now - _lastMountCheck > 2000)
+            if (!lookHeld && now - _lastMountCheck > 2000)
             {
                 _lastMountCheck = now;
                 int mount = me.IsOnMount && me.CurrentMount != null && RideDouble.With == 0 ? me.CurrentMount.Handle : 0;   // riding double: not our horse
@@ -1078,7 +1082,12 @@ namespace RDR2Coop.Mod
                     if (r.Puppet == null) continue;   // model still streaming; try next tick
                 }
                 // Their clothes, once we have them (only for the same model).
-                if (r.HasLook && r.Look.Model == r.Puppet.PedModel && r.Look.Signature() != r.AppliedLook && now - r.LookAppliedMs > 5000)   // rebuilding the clothes resets the pose: not more than once in 5 s
+                // Same look again: a fight can drop the coat or the mustache off the stand-in.
+                // Rebuilding the clothes resets the pose, so not more than once in 5 s, and not on a hold.
+                bool wornHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                    || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+                bool wornAgain = r.HasLook && (r.Look.Signature() != r.AppliedLook || now - r.LookAppliedMs > 8000);
+                if (!wornHeld && wornAgain && r.Look.Model == r.Puppet.PedModel && now - r.LookAppliedMs > 5000)
                 {
                     Trace($"puppet {kv.Key}: look");
                     Looks.Apply(r.Puppet.Handle, r.Look);
@@ -1093,6 +1102,8 @@ namespace RDR2Coop.Mod
                 if (r.Last.Weapon != 0 && r.Last.Weapon != r.LoggedWeapon) { r.LoggedWeapon = r.Last.Weapon; Log($"{_link.NameOf(kv.Key)} holds weapon {r.Last.Weapon:X8}"); }
                 if ((r.Last.Pose & PoseFlags.Aiming) != 0 && !r.LoggedAim) { r.LoggedAim = true; Log($"{_link.NameOf(kv.Key)} aims (weapon {r.Last.Weapon:X8}; their stand-in holds {Peds.CurrentWeapon(r.Puppet.Handle):X8})"); }
                 r.Puppet.Tackling = (st.Pose & PoseFlags.Tackling) != 0;
+                r.Puppet.Lassoing = LassoThrow.IsLasso(st.Weapon)
+                    && (st.Pose & (PoseFlags.Aiming | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Dragging)) != 0;
                 if (r.Last.Weapon != r.AppliedWeapon && now - r.WeaponTryMs > 300)
                 {
                     r.WeaponTryMs = now;
@@ -1151,7 +1162,11 @@ namespace RDR2Coop.Mod
                 // Sitting behind someone (ride double): seated, not steered; its shots still show.
                 if (missingCarriage) { }   // beside the train: not seated in the air, and not steered
                 else if (_ride.Carry(kv.Key, r.Puppet, st, myId, _remotes.TryGetValue(st.RidingWith, out var rider) ? rider.Puppet : null, now))
+                {
                     r.Puppet.ShowShots(st);
+                    r.Puppet.RearAim(st, now);
+                    r.Puppet.ShowDrag(st, now);
+                }
                 else if (Activities.PartnerFishing(kv.Key) && !MissionProbe.StoryMission)
                 {
                     if (!hold) Activities.ShowFishing(r.Puppet, st, now);
@@ -1176,20 +1191,23 @@ namespace RDR2Coop.Mod
                         r.AppliedMountLook = 0;
                     }
                 }
+                bool tackAgain = r.HasMountLook && (r.MountLook.Signature() != r.AppliedMountLook || horse != r.AppliedMountHorse || now - r.MountLookMs > 8000);
                 if (!scene && horse != 0 && r.HasMountLook && r.MountLook.Model == r.Puppet.HorseModel
-                    && (r.MountLook.Signature() != r.AppliedMountLook || horse != r.AppliedMountHorse))
+                    && tackAgain && now - r.MountLookMs > 5000)
                 {
                     Looks.Apply(horse, r.MountLook);
                     r.AppliedMountLook = r.MountLook.Signature();
                     r.AppliedMountHorse = horse;
+                    r.MountLookMs = now;
                     Log($"{_link.NameOf(kv.Key)}'s horse look applied ({r.MountLook.Tags.Count} pieces)");
                 }
                 // Our game runs the area and they drive one of our real vehicles:
                 // it follows the copy they steer in their game (a train by its speed alone).
                 bool ourVehicle = VehicleWorld(r.Last, kv.Key) == myId;   // the vehicle is ours: they drive its copy (or our area's one)
                 bool train = ourVehicle && vehicle != 0 && TrainDrive.IsTrain(vehicle);
-                if (train && Sync.Trains && VEHICLE.GET_PED_IN_VEHICLE_SEAT(vehicle, -1) == r.Puppet.Handle) TrainDrive.FollowDriver(vehicle, st);
-                if (ourVehicle && vehicle != 0 && !train && (st.Flags & StateFlags.Driving) != 0
+                bool rideHeld = hold || MissionProbe.ReleaseTick;
+                if (!rideHeld && train && Sync.Trains && VEHICLE.GET_PED_IN_VEHICLE_SEAT(vehicle, -1) == r.Puppet.Handle) TrainDrive.FollowDriver(vehicle, st);
+                if (!rideHeld && ourVehicle && vehicle != 0 && Peds.Exists(vehicle) && !train && (st.Flags & StateFlags.Driving) != 0
                     && VEHICLE.GET_PED_IN_VEHICLE_SEAT(vehicle, -1) == r.Puppet.Handle)
                 {
                     var target = ToGame(st.MountPosition);
@@ -1234,19 +1252,24 @@ namespace RDR2Coop.Mod
                 }
                 Trace("tick: owned area");
                 _owned.Tick(_link, followers, puppets.Values, positions, now);
-                if (!MissionProbe.EntityHold)
+                // The owned-area line is the last thing that tick does. Law, doors, and
+                // the hit read are the natives that followed it (9:13:01 PM).
+                if (!_owned.LoggedThisTick)
                 {
-                    _law.OwnerTick(_link, followers, now);
-                    _doors.Tick(_link, owner, positions, now);
-                }
-                Trace("tick: take hits");
-                foreach (var kv in followers)
-                {
-                    int damage = kv.Value.TakeHits(PlayerTruce.AllowHit ? 0 : me.Handle, out int bone);
-                    if (damage > 0)
+                    if (!MissionProbe.EntityHold)
                     {
-                        _link.SendHit(kv.Key, 0, (short)Math.Min(damage, short.MaxValue), bone);
-                        Blood.Spray(kv.Value.Handle, bone == Hit.HeadBone);
+                        _law.OwnerTick(_link, followers, now);
+                        _doors.Tick(_link, owner, positions, now);
+                    }
+                    Trace("tick: take hits");
+                    foreach (var kv in followers)
+                    {
+                        int damage = kv.Value.TakeHits(PlayerTruce.AllowHit ? 0 : me.Handle, out int bone);
+                        if (damage > 0)
+                        {
+                            _link.SendHit(kv.Key, 0, (short)Math.Min(damage, short.MaxValue), bone);
+                            Blood.Spray(kv.Value.Handle, bone == Hit.HeadBone);
+                        }
                     }
                 }
             }
@@ -1433,19 +1456,22 @@ namespace RDR2Coop.Mod
             OwnedWorld.Skip.UnionWith(_doubles.Hidden);   // our people hidden as doubles: never sent either
             Trace("tick: owned (bubbles)");
             _owned.Tick(_link, linkedPuppets, puppets.Values, positions, now);
-            foreach (var kv in linkedPuppets)
+            if (!_owned.LoggedThisTick)
             {
-                    int damage = kv.Value.TakeHits(PlayerTruce.AllowHit ? 0 : me.Handle, out int bone, OwnedWorld.Skip);   // our NPCs hurting their stand-in: theirs to feel (copies' hits are their own games')
-                if (damage > 0)
+                foreach (var kv in linkedPuppets)
                 {
-                    _link.SendHit(kv.Key, 0, (short)Math.Min(damage, short.MaxValue), bone);
-                    Blood.Spray(kv.Value.Handle, bone == Hit.HeadBone);
+                    int damage = kv.Value.TakeHits(PlayerTruce.AllowHit ? 0 : me.Handle, out int bone, OwnedWorld.Skip);   // our NPCs hurting their stand-in: theirs to feel (copies' hits are their own games')
+                    if (damage > 0)
+                    {
+                        _link.SendHit(kv.Key, 0, (short)Math.Min(damage, short.MaxValue), bone);
+                        Blood.Spray(kv.Value.Handle, bone == Hit.HeadBone);
+                    }
                 }
-            }
-            if (!MissionProbe.EntityHold)
-            {
-                if (lead == myId) { _law.OwnerTick(_link, linkedPuppets, now); _doors.Tick(_link, lead, positions, now); }
-                else _doors.Tick(_link, lead, null, now);
+                if (!MissionProbe.EntityHold)
+                {
+                    if (lead == myId) { _law.OwnerTick(_link, linkedPuppets, now); _doors.Tick(_link, lead, positions, now); }
+                    else _doors.Tick(_link, lead, null, now);
+                }
             }
             Trace("tick: mirrors (bubbles)");
             foreach (byte id in live) BubbleMirror(id).Tick(_link, id, puppets, now);
@@ -1481,6 +1507,14 @@ namespace RDR2Coop.Mod
             if (nowMs - _hitLogMs > 1000) { _hitLogMs = nowMs; Log($"hit from {_link.NameOf(from)}: entity {hit.EntityId}, damage {hit.Damage} (we run area {_owner}, they follow {(_remotes.TryGetValue(from, out var rr) && rr.HasLast ? rr.Last.Following : -1)})"); }
             if (hit.EntityId != 0)
             {
+                bool woundHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                    || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+                if (!woundHeld)
+                {
+                    int body = _bubbleMode && _bubbleMirrors.TryGetValue(from, out var woundMirror)
+                        ? woundMirror.BodyOf(hit.EntityId) : _mirror.BodyOf(hit.EntityId);
+                    if (body != 0) Blood.Spray(body, hit.Bone == Hit.HeadBone, hit.Weapon, true);
+                }
                 // Only players in our area can shoot our NPCs.
                 if (_remotes.TryGetValue(from, out var r) && r.HasLast && (_bubbleMode ? _linked.Contains(from) : _owner == _link.MyId && r.Last.Following == _link.MyId))
                 {
@@ -1489,6 +1523,10 @@ namespace RDR2Coop.Mod
                     if (Sync.Explosions && Peds.Exists(victim) && FIRE.IS_ENTITY_ON_FIRE(victim)) return;
                     _law.BeforeGuestHit(from, victim, _clock.ElapsedMilliseconds);   // the crime is theirs, not ours
                     _owned.ApplyHit(hit, r.Puppet);
+                    // The same body on the shooter's screen. Their copy already took the
+                    // bullet; this puts the blood and the HeadBleed round on it too.
+                    if (!woundHeld && !_bubbleMode && Peds.Exists(victim))
+                        _link.SendHit(from, hit.EntityId, hit.Damage, hit.Bone, hit.Weapon);
                 }
                 return;
             }
@@ -1498,7 +1536,7 @@ namespace RDR2Coop.Mod
             if (me == null || !me.Exists() || me.IsDead) return;
             if (_down.WouldFinish(hit.Damage)) { _down.GoDown($"hit by an NPC in {_link.NameOf(from)}'s game"); return; }
             PED.APPLY_DAMAGE_TO_PED(me.Handle, hit.Damage, 0, hit.Bone, 0);
-            Blood.Spray(me.Handle, hit.Bone == Hit.HeadBone, hit.Weapon, false);
+            Blood.Spray(me.Handle, hit.Bone == Hit.HeadBone, hit.Weapon, true);
         }
 
         PlayerState Capture(Ped me, long now)
@@ -1560,7 +1598,7 @@ namespace RDR2Coop.Mod
                 s.Weapon = _sentState.Weapon;
                 s.Shots = _sentState.Shots;
                 s.AimAt = _sentState.AimAt;
-                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading));
+                s.Pose = (s.Pose & ~(PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading | PoseFlags.Skinning | PoseFlags.Dragging)) | (_sentState.Pose & (PoseFlags.Aiming | PoseFlags.Tackling | PoseFlags.Lassoing | PoseFlags.Hogtying | PoseFlags.Reloading | PoseFlags.Skinning | PoseFlags.Dragging));
             }
             else
             {
@@ -1597,6 +1635,14 @@ namespace RDR2Coop.Mod
                             s.Pose |= PoseFlags.Lassoing;
                             s.AimAt = ToNet(Peds.Position(caught));
                         }
+                        else if (LassoThrow.Winding(s.Weapon, (s.Pose & PoseFlags.Aiming) != 0
+                            || PAD.IS_CONTROL_PRESSED(0, LassoThrow.AimControl)
+                            || PAD.IS_CONTROL_PRESSED(0, LassoThrow.HorseAimControl), false, false))
+                        {
+                            s.Pose |= PoseFlags.Aiming;
+                            if (Vec3.Distance(s.AimAt, s.Position) < 1.5f)
+                                s.AimAt = Aim.Along(ToNet(CAM.GET_GAMEPLAY_CAM_COORD()), ToNet(CAM.GET_GAMEPLAY_CAM_ROT(2)));
+                        }
                     }
                 }
                 catch (Exception) { }
@@ -1604,6 +1650,21 @@ namespace RDR2Coop.Mod
                 {
                     if (ReloadCue.Send(PED.IS_PED_RELOADING(me.Handle), s.Weapon))
                         s.Pose |= PoseFlags.Reloading;
+                }
+                catch (Exception) { }
+                try
+                {
+                    if (PED.GET_PED_LOOT_STATUS_MP(me.Handle) == 3) s.Pose |= PoseFlags.Skinning;
+                }
+                catch (Exception) { }
+                try
+                {
+                    if (PED._IS_PED_DRAGGING(me.Handle))
+                    {
+                        s.Pose |= PoseFlags.Dragging;
+                        int dragged = PED._GET_LASSO_TARGET(me.Handle);
+                        if (dragged != 0 && Peds.Exists(dragged)) s.AimAt = ToNet(Peds.Position(dragged));
+                    }
                 }
                 catch (Exception) { }
             }

@@ -13,13 +13,19 @@ namespace RDR2Coop.Mod
     {
         public const int DriveEveryMs = 400;   // how often the order is checked
         const int ReissueMs = 2000;            // how often a running order is replaced
-        static readonly uint DriveTaskHash = RDR2.Native.MISC.GET_HASH_KEY("SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD");
+        static uint _driveTask;                // filled on a live tick, not while a hold skips this call
 
         // target/velocity/yaw: where the vehicle should be. driver: who holds
         // the reins (0 = leave the AI alone this frame).
         public static void Glide(int veh, uint model, Vector3 target, Vector3 current, Vector3 velocity, float yaw,
                                  bool onGround, bool draft, int driver, ref long lastDriveMs, long now)
         {
+            // A shootout can drop the driver while a hold is up. Those natives are the
+            // access violation after the last steer line. The quiet tick takes none.
+            if (veh == 0 || MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            if (!Peds.Exists(veh)) return;
             // The body: the wanted velocity plus a hard pull onto the position (a gap
             // closes in ~1/4 s, so a copy stays within ~1 m), capped; height left to gravity on land.
             var cur = ENTITY.GET_ENTITY_VELOCITY(veh, 0);
@@ -40,12 +46,13 @@ namespace RDR2Coop.Mod
             if (!draft || now - lastDriveMs < DriveEveryMs) return;
             float speed = new Vector3(velocity.X, velocity.Y, 0f).Length();
             VEHICLE._SET_DRAFT_VEHICLE_DESIRED_SPEED(veh, speed);
-            if (driver == 0) { lastDriveMs = now; return; }
+            if (driver == 0 || !Peds.Exists(driver)) { lastDriveMs = now; return; }
+            if (_driveTask == 0) _driveTask = MISC.GET_HASH_KEY("SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD");
             // A new driving order restarts the task, which then sits in "waiting
             // to start" for a moment; re-issued too often it never runs and the
             // horses stand still. So: a new order every 2 s (aimed ~4 s ahead),
             // sooner only when none is running.
-            int status = TASK.GET_SCRIPT_TASK_STATUS(driver, DriveTaskHash, true);
+            int status = TASK.GET_SCRIPT_TASK_STATUS(driver, _driveTask, true);
             bool running = status == 0 || status == 1;   // waiting to start / performing
             if (running && now - lastDriveMs < ReissueMs) return;
             lastDriveMs = now;
@@ -55,10 +62,7 @@ namespace RDR2Coop.Mod
             if (!LastLog.TryGetValue(veh, out var last) || now - last > 5000)
             {
                 LastLog[veh] = now;
-                CoopScript.Log($"steer {veh}: driver {driver} in seat {VEHICLE.GET_PED_IN_VEHICLE_SEAT(veh, -1) == driver}, " +
-                    $"task status {TASK.GET_SCRIPT_TASK_STATUS(driver, MISC.GET_HASH_KEY("SCRIPT_TASK_VEHICLE_DRIVE_TO_COORD"), true)}, " +
-                    $"wanted {speed:0.0} m/s, draft desired {VEHICLE._GET_DRAFT_VEHICLE_DESIRED_SPEED(veh):0.0}, actual {ENTITY.GET_ENTITY_SPEED(veh):0.0}, " +
-                    $"driver group {PED.GET_PED_RELATIONSHIP_GROUP_HASH(driver):X8}, mission {ENTITY.IS_ENTITY_A_MISSION_ENTITY(veh)}");
+                CoopScript.Log($"steer {veh}: driver {driver}, task {status}, wanted {speed:0.0} m/s");
             }
         }
 

@@ -108,10 +108,32 @@ namespace RDR2Coop.Net
     {
         public const uint Lasso = 0x7A8A724A;
         public const uint Reinforced = 0xD7736A50;
+        public const uint AimControl = 0xF84FA74F;       // the on-foot aim that spins the lasso
+        public const uint HorseAimControl = 0x61470051;  // the same spin from either seat
+
+        public static bool IsLasso(uint weapon) => weapon == Lasso || weapon == Reinforced;
 
         // The pose bit. Only a lasso that already has someone, not the gun or an empty throw.
         public static bool Send(uint weapon, bool hasTarget) =>
             hasTarget && (weapon == Lasso || weapon == Reinforced);
+
+        // The spin before the rope leaves. A hold and a knot are not the wind-up.
+        public static bool Winding(uint weapon, bool aiming, bool holding, bool tying) =>
+            IsLasso(weapon) && aiming && !holding && !tying;
+
+        // Letting the spin go, with the lasso still in hand. Putting it away is not a throw.
+        public static bool Throw(bool wasWinding, bool winding, bool stillLasso) =>
+            wasWinding && !winding && stillLasso;
+    }
+
+    // The rope stays on the same NPC until the player who started it is finished.
+    // Once the owner has shown them tied and then clears it, the tie is over.
+    public static class RopeHold
+    {
+        public static bool Stay(bool copyTied, bool ownerTied, bool told, bool ownerHad) =>
+            copyTied && (ownerTied || (told && !ownerHad));
+
+        public static bool Done(bool ownerHad, bool ownerTied) => ownerHad && !ownerTied;
     }
 
     public static class HogtieBind

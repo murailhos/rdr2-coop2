@@ -2448,7 +2448,12 @@ static class NetTests
         Check(!BrawlStrike.Send(false, false, true, true), "a lunge with nobody there is not a tackle");
         Check(LassoThrow.Send(LassoThrow.Lasso, true) && LassoThrow.Send(LassoThrow.Reinforced, true), "a lasso that has someone is sent");
         Check(!LassoThrow.Send(LassoThrow.Lasso, false) && !LassoThrow.Send(0x7A8A724A ^ 1, true), "an empty throw or another weapon is not a lasso");
+        Check(LassoThrow.Winding(LassoThrow.Lasso, true, false, false) && LassoThrow.Winding(LassoThrow.Reinforced, true, false, false), "aiming with a lasso is the wind-up");
+        Check(!LassoThrow.Winding(LassoThrow.Lasso, false, false, false) && !LassoThrow.Winding(LassoThrow.Lasso, true, true, false) && !LassoThrow.Winding(LassoThrow.Lasso, true, false, true) && !LassoThrow.Winding(1, true, false, false), "a holstered lasso, a hold, a knot, or another weapon is not the wind-up");
+        Check(LassoThrow.Throw(true, false, true) && !LassoThrow.Throw(true, true, true) && !LassoThrow.Throw(false, false, true) && !LassoThrow.Throw(true, false, false), "letting the spin go is the throw; a holster is not");
         Check(HogtieBind.Send(LassoThrow.Lasso, true) && HogtieBind.Send(LassoThrow.Reinforced, true), "tying someone with the lasso is sent");
+        Check(RopeHold.Stay(true, true, false, false) && RopeHold.Stay(true, false, true, false) && !RopeHold.Stay(true, false, true, true), "the rope stays until the owner has had it and cleared it");
+        Check(RopeHold.Done(true, false) && !RopeHold.Done(true, true) && !RopeHold.Done(false, false), "a cleared rope is finished");
         Check(!HogtieBind.Send(LassoThrow.Lasso, false) && !HogtieBind.Send(1, true), "a loose rope or another weapon is not a hogtie");
         Check(ReloadCue.Send(true, 0x169F59F7) && !ReloadCue.Send(false, 0x169F59F7), "a gun that is reloading is sent");
         Check(!ReloadCue.Send(true, 0) && !ReloadCue.Send(true, LassoThrow.Lasso) && !ReloadCue.Send(true, LassoThrow.Reinforced), "empty hands and a lasso are not a reload");
@@ -4137,9 +4142,9 @@ static class NetTests
         var s = new LookSender();
         Check(s.ShouldSend(100, 0, out bool ch) && ch, "the first look goes out");
         Check(!s.ShouldSend(100, 2000, out _), "the same look doesn't repeat");
-        Check(!s.ShouldSend(101, 4000, out _), "a new reading waits");
-        Check(!s.ShouldSend(102, 6000, out _) && !s.ShouldSend(103, 8000, out _) && !s.ShouldSend(104, 10000, out _), "a reading that changes every time is never sent");
-        Check(s.ShouldSend(105, 16000, out ch) && !ch, "the 15 s repeat still goes out, as whatever the current reading is");
+        Check(s.ShouldSend(100, LookSender.RepeatMs, out ch) && !ch, "the same clothes and facial hair go out again");
+        Check(!s.ShouldSend(101, 5000, out _), "a new reading waits");
+        Check(!s.ShouldSend(102, 6000, out _) && !s.ShouldSend(103, 8000, out _) && !s.ShouldSend(104, 10000, out _) && !s.ShouldSend(105, 16000, out _), "a reading that changes every time is never sent");
         Check(!s.ShouldSend(200, 18000, out _) && s.ShouldSend(200, 20000, out ch) && ch, "a look that holds for two readings is sent as a change");
         s.Resend();
         Check(s.ShouldSend(200, 22000, out ch) && !ch, "a newcomer gets it again");

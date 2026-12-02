@@ -5,6 +5,36 @@ the server's relay.py together with the mod.
 
 ## Unreleased
 
+- The version reads 0.9.0-beta.8.8 and the protocol stays 13. A short cutscene read stays inside the buffer. An NPC that leaves and comes back within two minutes keeps its id. Companion play stays off unless CompanionPlay=Yes. Real bullets, adoption, and the brawl defence are in the tree (Gunfire, Melee, Adoption, Companion) and are not on the tick yet.
+- A lasso wind-up plays through on the other screen, and the catch plays once on that same person. The rope is not restarted every frame, and the person is not pinned to the stand-in. A stand-in that has fallen behind still walks to the packet, and on foot a long gap is a catch-up. The rear rider's lasso stays in the weapon list. A quiet hold does not start it.
+- A lasso spin and the throw that follows it show on the other screen, on foot and on horseback. Either rider on a shared horse can throw, and that throw shows on the other screen. A quiet hold does not start it.
+- The teleport countdown stays off while "press Y" is asking both players to ready a mission, and while the host's world is still loading. Y answers the mission. The countdown asks after that.
+- The owned-area line does not read a name, and that tick does not run law, doors, or the hit read. That was the host crash at 9:13:01 PM. A quiet hold still skips the scan.
+- A stand-in keeps the last packet's pace for a short gap, and a few metres behind is a run. A coordinate move waits until they are far off screen.
+- A partner's saddle and tack are put back on that same horse every few seconds, the way their clothes are.
+- A horse the rider is already on is not replaced. One frame on the wrong horse still does not start a get-off, and a partner's horse is still not claimed as this player's.
+- A shot from either player puts the blood and the HeadBleed round on that body on both screens. The copy shows it even when the copy cannot be damaged.
+
+- Taking a downed player's controls again waits 2 seconds, and a quiet hold does not take them. That was the host crash at 8:22:20 PM. The down and revive stay.
+- Getting on a shared horse plays a get-on for the rider and for the passenger, on both screens. Getting off plays a get-off for whoever dismounts, on both screens.
+- The rear rider of a shared horse aims with the gun in hand. A holster puts that gun away. The solo mounted aim is unchanged.
+- The rider in the saddle of a shared horse aims with the same gun and point. The other screen shows it. The passenger stays seated. The solo mounted aim is unchanged.
+- A partner's horse is no longer claimed as this player's horse. One frame on the wrong horse does not start a get-off, so the rider and the horse keep the same steer.
+- Skinning a dead animal, holding the hide, and stowing it show on both screens. The stowed hide stays on that horse. The other player's horse is one this player can mount.
+- A hogtied person being dragged stays with the player who is dragging them, on foot, on a horse, or in a shared ride. Both screens see the hogtie, then the tied person.
+- Getting into a wagon plays the get-in. A passenger is put in the seat if that get-in does not finish. A quiet hold still skips the new work.
+
+- The owned-area log no longer walks the vehicle pool, and that tick does not read an NPC's clothes. That was the host crash at 7:47:30 PM. A quiet hold still skips the scan. The hit sync stays.
+- A mounted aim uses the gun in the stand-in's hand, so the horseback aim matches.
+- Drawing a weapon plays the draw on the other screen.
+- Getting on a horse plays the mount. If it does not take, they still end up in the saddle.
+- A hit's blood and HeadBleed wound show on the real body and on the copy of that same body.
+- A lasso or a hogtie from either player stays on that NPC until the player who started it finishes.
+
+- A wagon steer no longer calls natives on a hold. That was the host crash in the shootout after the steer line at 7:14:58 PM. The hit sync stays.
+- A mounted aim uses the host's gun and point, and it is not started again during a hold.
+- Clothes and facial hair are sent again every few seconds. A one-frame change in the mustache is not sent. The look is not read on a hold.
+
 - A wagon the owner has already wrecked is wrecked once on the other screen. It is not blown up again, and a hold does not do it.
 
 - A player horse that dies on the host stays dead on the guest. When the body is already gone, that horse is not spawned again. A hold does not start the check.

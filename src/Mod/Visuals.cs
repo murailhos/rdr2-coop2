@@ -41,6 +41,8 @@ namespace RDR2Coop.Mod
         public static bool Trains = true;       // trains players drive, and ones the mod didn't know
         public static bool MiniGames = true;    // co-op stands back while you play poker, blackjack, dominoes...
         public static bool Bubbles = false;     // every game runs its own world; nearby players' worlds show alongside (src/Net/Bubbles.cs)
+        public static bool CompanionPlay = false;   // a guest plays a mission companion on the host's screen (off unless asked, 0.9.0-beta.8.8)
+        public static bool Brawling = true;      // a copy's fists show in someone else's area; the hurt still comes from the owner's game
 
         public static void Load(Ini ini)
         {
@@ -50,6 +52,8 @@ namespace RDR2Coop.Mod
             HostWorld.On = On(ini, "HostWorld");
             NoSlowMo.On = On(ini, "NoSlowMotion");
             Bubbles = ini.Get("Gameplay", "Bubbles", "No").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase);   // beta: off unless asked for
+            CompanionPlay = ini.Get("Gameplay", "CompanionPlay", "No").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase);   // off unless asked for (8.8)
+            Brawling = On(ini, "Brawling");
             Puppet.CarrySteer = ini.Get("Testing", "RideDoubleSteer", "rider").Trim().ToLowerInvariant();   // a stand-in's horse with our player behind: rider | horse | none
             Puppet.CarryGroup = ini.Get("Testing", "RideDoubleGroup", "No").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase);
             BubbleCrowd.Volumes = ini.Get("Testing", "BubbleVolumes", "No").Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase);   // spawn blocks round players instead of whole-map suppression

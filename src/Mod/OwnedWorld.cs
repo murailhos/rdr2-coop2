@@ -34,16 +34,24 @@ namespace RDR2Coop.Mod
 
         public OwnedWorld(int hz) { _intervalMs = 1000 / Math.Max(1, hz); }
 
+        // The owned-area line just logged. That tick does not read a name or share a wound.
+        public bool LoggedThisTick { get; private set; }
+
         /// <summary>Bubbles: what our mirrors of other games made (copies, their wagons, stand-in drivers, trains),
         /// set each tick. Never ours to send (it would echo back to its owner), never deleted as a stray copy.</summary>
         public static readonly HashSet<int> Skip = new HashSet<int>();
 
         // followers: the players showing our area, with their puppets here; everyone: every player's puppet here.
+        long _idNow;
+
         public void Tick(ServerLink link, IDictionary<byte, Puppet> followers, IEnumerable<Puppet> everyone, IList<Vec3> followerPositions, long now)
         {
+            LoggedThisTick = false;
+            _idNow = now;
             // A story cutscene owns these people. Scanning them, and deleting one the scene just made, closed the host
             // a second into SAL1_INT (the Valentine saloon, someone talking to Arthur). The guest is playing that scene.
-            if (MissionProbe.InMissionScene || MissionProbe.RestartHold || MissionProbe.EntityHold || MissionProbe.SceneSettling || MissionProbe.ReleaseTick)
+            if (MissionProbe.InMissionScene || MissionProbe.RestartHold || MissionProbe.EntityHold || MissionProbe.HostQuiet
+                || MissionProbe.SceneSettling || MissionProbe.ReleaseTick)
             {
                 if (MissionProbe.InMissionScene) _tracked.Clear();
                 return;
@@ -118,7 +126,7 @@ namespace RDR2Coop.Mod
             }
             var pickedVehicles = VehicleSelector.Pick(vehicleCandidates, points, WorldSnapshot.MaxVehicles);
             _vehicles = new HashSet<int>(pickedVehicles);
-            _ids.KeepOnly(picked.Concat(pickedVehicles).Concat(_trainIds).ToList());
+            _ids.KeepOnly(picked.Concat(pickedVehicles).Concat(_trainIds).ToList(), now);
             _trainIds.Clear();
             _tracked = picked;
             foreach (var h in _shots.Keys.Where(h => !picked.Contains(h)).ToList())
@@ -137,16 +145,23 @@ namespace RDR2Coop.Mod
             var list = new List<EntityState>(picked.Count);
             foreach (int h in picked) list.Add(Describe(h, byHandle[h], meH, link.MyId, followers, now, striking));
             var vehicles = pickedVehicles.Select(DescribeVehicle).ToList();
+            LoggedThisTick = false;
             if (now - _lastCountLogMs > 5000)
             {
                 _lastCountLogMs = now;
+                LoggedThisTick = true;
+                // No second vehicle-pool walk here. That native is what this line did,
+                // and the host died on the clothes read that followed it (7:47:30 PM).
+                // The name read is the next native, and the host died on this line at 9:13:01 PM.
                 CoopScript.Log($"owned area: {candidates.Count} NPC candidates -> {picked.Count} sent; " +
-                    $"{vehicleCandidates.Count} vehicle candidates (of {allVehicles.Count} vehicles; pool list {World.GetAllVehicles().Length}) -> {pickedVehicles.Count} sent; " +
+                    $"{vehicleCandidates.Count} vehicle candidates (of {allVehicles.Count} vehicles) -> {pickedVehicles.Count} sent; " +
                     $"players at {string.Join(" ", points)}; followers {followers.Count}");
             }
             CoopScript.Trace("owned: send");
             link.SendWorld(new WorldSnapshot { Seq = ++_seq, Entities = list, Vehicles = vehicles, Trains = trains });
+            if (LoggedThisTick) return;
             SendLooks(link, picked, list, followers.Count, now);
+            ShareWounds(link, picked, list, followers, meH);
             SendNames(link, picked, list, now);
         }
 
@@ -202,6 +217,7 @@ namespace RDR2Coop.Mod
                 var e = states[i];
                 if (e.Dead || (_lookSent.ContainsKey(e.Id) && i != recheck)) continue;
                 int h = handles[i];
+                if (!Peds.Exists(h)) continue;
                 if (!PED.IS_PED_HUMAN(h) && !PED._IS_THIS_MODEL_A_HORSE(e.Model)) continue;
                 var look = Looks.Capture(h);
                 uint sig = look.Signature();
@@ -230,7 +246,7 @@ namespace RDR2Coop.Mod
         {
             var e = new EntityState
             {
-                Id = _ids.IdFor(h),
+                Id = _ids.IdFor(h, now),
                 Model = ENTITY.GET_ENTITY_MODEL(h),
                 Position = c.Position,
                 Heading = ENTITY.GET_ENTITY_HEADING(h),
@@ -253,7 +269,7 @@ namespace RDR2Coop.Mod
             if (veh != 0 && (_vehicles.Contains(veh) || (Sync.Trains && _trainIds.Contains(veh))))   // a wagon we send, or a train's engine
             {
                 sbyte seat = Peds.SeatOf(veh, h);
-                if (seat != sbyte.MinValue) { e.VehicleId = _ids.IdFor(veh); e.Seat = seat; }
+                if (seat != sbyte.MinValue) { e.VehicleId = _ids.IdFor(veh, now); e.Seat = seat; }
             }
 
             if (!c.Dead && PED.IS_PED_HUMAN(h))
@@ -274,6 +290,7 @@ namespace RDR2Coop.Mod
         {
             scenario = 0;
             if (PED.IS_PED_HOGTIED(h)) return EntityAction.Hogtied;
+            if (PED.IS_PED_LASSOED(h)) return EntityAction.Lassoed;
             if (PED.IS_PED_INCAPACITATED(h)) return EntityAction.KnockedOut;
             if (PED.GET_PED_IS_BEING_GRAPPLED(h)) return EntityAction.Grappled;
             if (PED.IS_PED_RAGDOLL(h)) return EntityAction.Ragdoll;
@@ -292,7 +309,7 @@ namespace RDR2Coop.Mod
             var rot = ENTITY.GET_ENTITY_ROTATION(v, 2);
             var s = new VehicleState
             {
-                Id = _ids.IdFor(v),
+                Id = _ids.IdFor(v, _idNow),
                 Model = model,
                 Position = CoopScript.ToNet(Peds.Position(v)),
                 Rotation = new Vec3(rot.X, rot.Y, rot.Z),
@@ -347,7 +364,7 @@ namespace RDR2Coop.Mod
                 var fwd = ENTITY.GET_ENTITY_FORWARD_VECTOR(engine);
                 result.Add(new TrainState
                 {
-                    Id = _ids.IdFor(engine),
+                    Id = _ids.IdFor(engine, _idNow),
                     Config = config,
                     Position = CoopScript.ToNet(Peds.Position(engine)),
                     Speed = vel.X * fwd.X + vel.Y * fwd.Y + vel.Z * fwd.Z,
@@ -361,7 +378,7 @@ namespace RDR2Coop.Mod
 
         // Our id for a vehicle (ours to send: a player is in it), for the state
         // we broadcast, and the real vehicle behind an id a follower reports.
-        public ushort IdForVehicle(int vehicle) => vehicle == 0 ? (ushort)0 : _ids.IdFor(vehicle);
+        public ushort IdForVehicle(int vehicle) => vehicle == 0 ? (ushort)0 : _ids.IdFor(vehicle, _idNow);
         public int VehicleHandle(ushort id) => id == 0 ? 0 : _ids.HandleFor(id);
         public int PedOf(ushort id) => id == 0 ? 0 : _ids.HandleFor(id);
         /// <summary>The id an entity we send goes by, or 0 when we don't send it.</summary>
@@ -443,9 +460,9 @@ namespace RDR2Coop.Mod
             if (hit.Damage == Hit.Kill)
             {
                 ENTITY.SET_ENTITY_HEALTH(ped, 0, inflictor);
-                if (person) { Blood.Spray(ped, head, hit.Weapon, false); Blood.Pool(ped); }
+                if (person) { Blood.Spray(ped, head, hit.Weapon, true); Blood.Pool(ped); }
             }
-            else if (person) Blood.Spray(ped, head, hit.Weapon, false);
+            else if (person) Blood.Spray(ped, head, hit.Weapon, true);
             else if (fists && Peds.Exists(ped) && !ENTITY.IS_ENTITY_DEAD(ped) && Peds.Exists(inflictor))
             {
                 PED.SET_BLOCKING_OF_NON_TEMPORARY_EVENTS(ped, false);
@@ -490,11 +507,47 @@ namespace RDR2Coop.Mod
                            (ally ? "an ally, ignored" : credit ? "applied, credited to us (the host)" : "applied, credited to the guest"));
         }
 
-        // A guest hogtied their copy of one of our NPCs: tie up the real one
-        // (it just ends up hogtied; nothing happens to our own player).
+        // A player just hurt one of our NPCs. The other screen's copy of that same body
+        // gets the blood and, for a head shot, the HeadBleed round. Not on the log tick:
+        // that tick does not take another native.
+        void ShareWounds(ServerLink link, List<int> handles, List<EntityState> states, IDictionary<byte, Puppet> followers, int meH)
+        {
+            if (meH == 0 || followers.Count == 0) return;
+            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                return;
+            for (int i = 0; i < states.Count && i < handles.Count; i++)
+            {
+                int h = handles[i];
+                if (!Peds.Exists(h) || !PED.IS_PED_HUMAN(h)) continue;
+                if (!ENTITY.HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY(h, meH, true, true)) continue;
+                int bone = 0;
+                unsafe { PED.GET_PED_LAST_DAMAGE_BONE(h, &bone); }
+                ENTITY.CLEAR_ENTITY_LAST_DAMAGE_ENTITY(h);
+                short dmg = (short)(bone == Hit.HeadBone ? 80 : 24);
+                uint weapon = Peds.CurrentWeapon(meH);
+                foreach (var kv in followers)
+                    link.SendHit(kv.Key, states[i].Id, dmg, bone, weapon);
+            }
+        }
+
+        // A guest hogtied or lassoed their copy of one of our NPCs: the real one gets the same rope.
         public void ApplyAction(GuestAction a, Puppet actor)
         {
+            bool held = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (a.Kind == ActionKind.Lasso)
+            {
+                if (held) return;
+                int caught = _ids.HandleFor(a.EntityId);
+                if (!Peds.Exists(caught) || ENTITY.IS_ENTITY_DEAD(caught) || PED.IS_PED_LASSOED(caught) || PED.IS_PED_HOGTIED(caught)) return;
+                int who = actor != null && actor.Exists ? actor.Handle : 0;
+                if (Peds.Exists(who)) TASK.TASK_LASSO_PED(who, caught);
+                CoopScript.Log($"lassoed {ENTITY.GET_ENTITY_MODEL(caught):X8} for a guest");
+                return;
+            }
             if (a.Kind != ActionKind.Hogtie && a.Kind != ActionKind.Knockout && a.Kind != ActionKind.Grapple) return;
+            if (held && a.Kind == ActionKind.Hogtie) return;
             int ped = _ids.HandleFor(a.EntityId);
             if (!Peds.Exists(ped) || ENTITY.IS_ENTITY_DEAD(ped)) return;
             int me = Game.Player.Character.Handle;

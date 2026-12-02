@@ -20,7 +20,7 @@ namespace RDR2Coop.Net
         uint _lastSeq;
         bool _any;
 
-        public Interpolator(int delayMs = 70, int maxExtrapolateMs = 250)
+        public Interpolator(int delayMs = 70, int maxExtrapolateMs = 1200)
         {
             _delayMs = delayMs;
             _maxExtrapolateMs = maxExtrapolateMs;

@@ -48,6 +48,8 @@ namespace RDR2Coop.Net
         Lassoing = 2048,   // the lasso has a hold on someone; older builds ignore the bit
         Hogtying = 4096,   // tying that person; older builds ignore the bit
         Reloading = 8192,  // a gun being reloaded; older builds ignore the bit
+        Skinning = 16384,  // skinning a dead animal; older builds ignore the bit
+        Dragging = 32768,  // dragging a hogtied person; older builds ignore the bit
     }
 
     [Flags]
@@ -105,7 +107,7 @@ namespace RDR2Coop.Net
         public const int Max = 8;
     }
 
-    public enum ActionKind : byte { Hogtie = 1, Knockout = 2, Grapple = 3 }
+    public enum ActionKind : byte { Hogtie = 1, Knockout = 2, Grapple = 3, Lasso = 4 }
 
     // Clock: the host's time and weather (older versions ignore kinds they don't know).
     public enum NoticeKind : byte { Text = 0, NemesesRequest = 1, Nemeses = 2, Encounter = 3, EncounterResult = 4, Names = 5, Clock = 6,
@@ -127,7 +129,9 @@ namespace RDR2Coop.Net
         // A guest at her step: bring her Arthur there and press it (src/Mod/MissionAssist.cs).
         Assist = 27,
         // Her mission score, the completion card, a greet or a whistle (src/Net/PossePlay.cs).
-        Atmosphere = 28 }
+        Atmosphere = 28,
+        // A guest plays one of the host's mission companions (0.9.0-beta.8.6, off unless asked, 8.8).
+        Companion = 29 }
 
     public struct NoticeMsg
     {

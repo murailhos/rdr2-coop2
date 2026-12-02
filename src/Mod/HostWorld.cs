@@ -21,6 +21,7 @@ namespace RDR2Coop.Mod
     {
         public static bool On = true;
         public static bool Swapping { get; private set; }   // the restore is running: the screen is ours (black); others keep off
+        public static bool Taking { get; private set; }    // first join: their world is on the way, and the teleport countdown stays off
 
         const int Flags = 1572864 + 3, Restart = 43889, MissionRunning = 1572887 + 12, Camp = 4324, Model = 79, Spawned = 21;
         // Story flow: the save keeps a copy at Global_40.f_40 (243 slots), the running scripts use Global_1879534.f_7301;
@@ -77,16 +78,20 @@ namespace RDR2Coop.Mod
         /// <summary>Every frame, connected or not, host or guest.</summary>
         public void Tick(ServerLink link, long now)
         {
-            if (_g == G.Swapping || _g == G.Leaving) { SwapTick(link, now); return; }
+            if (_g == G.Swapping || _g == G.Leaving) { SwapTick(link, now); NoteTaking(); return; }
             GuardTick(now);
             CheckpointTick(now);
             AutosaveTick(now);
             if (_askRecoverMs >= 0) AskRecover(now);
             bool connected = link != null && link.State == LinkState.Connected;
             if (connected && _leftRepeats > 0 && now - _lastAskMs >= 1000) { _leftRepeats--; _lastAskMs = now; link.SendNotice(_host, NoticeKind.WorldShare, "left"); }
-            if (connected && link.IAmHost && !InHostStory && _g == G.Off) { HostTick(link, now); return; }
+            if (connected && link.IAmHost && !InHostStory && _g == G.Off) { HostTick(link, now); NoteTaking(); return; }
             GuestTick(link, connected && !link.IAmHost && link.Roster.Count > 1, now);
+            NoteTaking();
         }
+
+        // The first time their world is requested. A catch-up while already in it is not this.
+        void NoteTaking() => Taking = _g == G.Asking && !_reasking && !InHostStory;
 
         // ---- host ----------------------------------------------------------------------------------------------
 

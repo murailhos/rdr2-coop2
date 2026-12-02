@@ -28,9 +28,11 @@ namespace RDR2Coop.Mod
         byte _near;                              // a partner whose horse we could get on now (looked for every 200 ms)
         int _nearHorse;
         bool _takeMountKey, _keyPressed, _seated, _keyHeld;
-        long _lastLook, _onSince, _offAt, _unseatedSince;
+        long _lastLook, _onSince, _offAt, _unseatedSince, _leftAt;
         // Partners whose stand-in we sat behind a rider here (on our horse, or another stand-in's), and when.
         readonly Dictionary<byte, (int horse, long at)> _carried = new Dictionary<byte, (int horse, long at)>();
+        readonly Dictionary<byte, long> _boarding = new Dictionary<byte, long>();
+        readonly Dictionary<byte, long> _leaving = new Dictionary<byte, long>();
         // Horse handle to the stand-in sitting behind its rider, so deleting that horse takes them off first.
         static readonly Dictionary<int, int> _passenger = new Dictionary<int, int>();
 
@@ -45,6 +47,17 @@ namespace RDR2Coop.Mod
         public void Tick(int me, bool down, IDictionary<byte, Puppet> puppets, Func<byte, PlayerState> stateOf, ServerLink link, long now)
         {
             if (!Extras.RideDouble) return;
+            if (_leftAt != 0)
+            {
+                if (!Quiet())
+                {
+                    if (PED.IS_PED_ON_MOUNT(me) && now - _leftAt < 2500) return;
+                    if (PED.IS_PED_ON_MOUNT(me)) PED._REMOVE_PED_FROM_MOUNT(me, true, false);
+                }
+                else return;
+                _leftAt = 0;
+                PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(me, 0);
+            }
             // "Mount your horse" is her own horse. F next to the host was sitting
             // the guest behind her and then throwing them off.
             if (MissionAssist.OwnHorse)
@@ -52,7 +65,7 @@ namespace RDR2Coop.Mod
                 if (With != 0)
                 {
                     CoopScript.Log("ride double: getting off " + _withName + "'s horse: mount your own");
-                    Off(me); With = 0; _horse = 0; _unseatedSince = 0;
+                    Off(me, now); With = 0; _horse = 0; _unseatedSince = 0;
                 }
                 _near = 0;
                 _takeMountKey = false;
@@ -73,9 +86,8 @@ namespace RDR2Coop.Mod
                 PAD.DISABLE_CONTROL_ACTION(0, MountKey, false);   // F by their horse sits us behind them, never pulls them off
                 go |= PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0, MountKey);
             }
-            if (!go || !Peds.Exists(_nearHorse)) return;   // (gone since the last look: the next one finds out)
-            TASK.CLEAR_PED_TASKS_IMMEDIATELY(me, false, true);
-            PED.SET_PED_ONTO_MOUNT(me, _nearHorse, Seat, true);
+            if (!go || !Peds.Exists(_nearHorse) || Quiet()) return;   // (gone since the last look: the next one finds out)
+            TASK.TASK_MOUNT_ANIMAL(me, _nearHorse, 3000, Seat, 1.5f, 1, 0, 0);
             With = _near; _horse = _nearHorse; _near = 0; _withName = Clean(link.NameOf(With));
             PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(me, 1);   // never: at a canter the game threw the passenger off its partner's stand-in's horse (tested 30 Oct)
             _onSince = _lastLook = now; _seated = false; _offAt = 0; _unseatedSince = 0; _keyHeld = true;
@@ -120,14 +132,22 @@ namespace RDR2Coop.Mod
                 PAD.DISABLE_CONTROL_ACTION(0, DismountKey, false);
                 _keyHeld = PAD.IS_DISABLED_CONTROL_PRESSED(0, MountKey) || PAD.IS_DISABLED_CONTROL_PRESSED(0, DismountKey);
             }
-            else if (_keyPressed) { _keyPressed = false; Off(me); }
+            else if (_keyPressed) { _keyPressed = false; Off(me, now); With = 0; _horse = 0; return; }
             else if (_offAt == 0 && (PAD.IS_CONTROL_JUST_PRESSED(0, DismountKey) || PAD.IS_DISABLED_CONTROL_JUST_PRESSED(0, DismountKey))) _offAt = now + 1500;
-            else if (_offAt != 0 && now >= _offAt) { _offAt = 0; Off(me); }
+            else if (_offAt != 0 && now >= _offAt) { _offAt = 0; Off(me, now); With = 0; _horse = 0; return; }
+            // The rear seat greys the lasso and the drag. The reset is every frame.
+            // A quiet hold does not touch it. Aim with nothing in hand takes the lasso.
+            if (!Quiet() && _horse != 0 && PED.GET_MOUNT(me) == _horse) AllowRearLasso(me);
             if (now - _lastLook < 200) return;
             _lastLook = now;
             if (PED.GET_MOUNT(me) != _horse)
             {
-                if (now - _onSince < 1000) return;   // still getting on
+                if (now - _onSince < 3500) return;   // the rear get-on is still playing
+                if (!Quiet() && Peds.Exists(_horse) && PED._IS_MOUNT_SEAT_FREE(_horse, Seat))
+                {
+                    PED.SET_PED_ONTO_MOUNT(me, _horse, Seat, true);
+                    if (PED.GET_MOUNT(me) == _horse) return;
+                }
                 if (!_seated) CoopScript.Say($"Co-op: couldn't get on {_withName}'s horse");
                 int on = PED.GET_MOUNT(me);
                 CoopScript.Log($"ride double: off {_withName}'s horse" + (_seated ? "" : " (never got on)") + $" (now on {on}, theirs {_horse} exists {Peds.Exists(_horse)}, their stand-in on it {(puppets.TryGetValue(With, out var sp) && PED.GET_MOUNT(sp.Handle) == _horse)})");
@@ -163,7 +183,7 @@ namespace RDR2Coop.Mod
                 if (now - _unseatedSince < 2500) why = null;
             }
             else _unseatedSince = 0;
-            if (why != null) { CoopScript.Log($"ride double: getting off {_withName}'s horse: {why}"); Off(me); }   // the next look ends the ride
+            if (why != null) { CoopScript.Log($"ride double: getting off {_withName}'s horse: {why}"); Off(me, now); With = 0; _horse = 0; return; }
         }
 
         // A partner's game says they sit behind st.RidingWith: put their stand-in in the seat behind that rider
@@ -173,21 +193,58 @@ namespace RDR2Coop.Mod
         {
             if (!Extras.RideDouble) return false;
             _carried.TryGetValue(id, out var c);
-            if (st.RidingWith == 0 && c.horse == 0) return false;                    // the usual case costs nothing
-            if (st.RidingWith != 0 && c.horse != 0 && now - c.at < 250) return true;  // sitting there: looked at 4 times a second
+            if (st.RidingWith == 0 && c.horse == 0 && !_leaving.ContainsKey(id) && !_boarding.ContainsKey(id)) return false;
             if (!p.Exists) return false;
+            if (Quiet())
+            {
+                if (_leaving.ContainsKey(id) || _boarding.ContainsKey(id)) return true;
+                return st.RidingWith != 0 && c.horse != 0;
+            }
             int horse = st.RidingWith == 0 ? 0 : st.RidingWith == myId ? MyMount() : riderPuppet?.HorseHandle ?? 0;
-            if (WaitingHorses.All.Contains(horse)) horse = 0;   // the rider got off and left it waiting (Visuals.Horses)
+            if (WaitingHorses.All.Contains(horse)) horse = 0;
             int on = PED.GET_MOUNT(p.Handle);
-            if (horse != 0 && on == horse) { Remember(horse, p.Handle); _carried[id] = (horse, now); return true; }
-            _carried.Remove(id);
-            Forget(p.Handle);
-            if (c.horse != 0 && on == c.horse) PED._REMOVE_PED_FROM_MOUNT(p.Handle, true, false);   // off the last one: Follow walks it on
-            // Onto the horse they sit on now, unless its seat is taken or they're nowhere near it (a stale or bad state).
-            // A hold tick does not ask whether the seat is free.
-            if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene) return false;
-            if (horse == 0 || !PED._IS_MOUNT_SEAT_FREE(horse, Seat) || Peds.Position(horse).DistanceTo(CoopScript.ToGame(st.Position)) > 10f) return false;
-            TASK.CLEAR_PED_TASKS_IMMEDIATELY(p.Handle, false, true);
+            if (st.RidingWith == 0)
+            {
+                _boarding.Remove(id);
+                if (c.horse != 0 && on == c.horse)
+                {
+                    if (!_leaving.TryGetValue(id, out long started))
+                    {
+                        TASK.TASK_DISMOUNT_ANIMAL(p.Handle, 0, 0, 0, 0, 0);
+                        _leaving[id] = now;
+                        return true;
+                    }
+                    if (now - started < 2500) return true;
+                    PED._REMOVE_PED_FROM_MOUNT(p.Handle, true, false);
+                }
+                _leaving.Remove(id);
+                _carried.Remove(id);
+                Forget(p.Handle);
+                return false;
+            }
+            _leaving.Remove(id);
+            if (horse != 0 && on == horse)
+            {
+                Remember(horse, p.Handle);
+                _carried[id] = (horse, now);
+                _boarding.Remove(id);
+                return true;
+            }
+            bool waited = false;
+            if (_boarding.TryGetValue(id, out long began))
+            {
+                if (now - began < 3000) return true;
+                _boarding.Remove(id);
+                waited = true;
+            }
+            if (horse == 0 || Peds.Position(horse).DistanceTo(CoopScript.ToGame(st.Position)) > 10f) return false;
+            if (!waited)
+            {
+                if (!PED._IS_MOUNT_SEAT_FREE(horse, Seat)) return false;
+                TASK.TASK_MOUNT_ANIMAL(p.Handle, horse, 3000, Seat, 1.5f, 1, 0, 0);
+                _boarding[id] = now;
+                return true;
+            }
             PED.SET_PED_ONTO_MOUNT(p.Handle, horse, Seat, true);
             Remember(horse, p.Handle);
             _carried[id] = (horse, now);
@@ -240,11 +297,43 @@ namespace RDR2Coop.Mod
         public void Fill(ref PlayerState s) { if (With != 0) s = Riding.AsPassenger(s, With); }
 
         // Session over: the stand-ins and their horses are gone (LetGo got us off ours first).
-        public void Clear() { if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0); With = 0; _horse = 0; _near = 0; _offAt = 0; _unseatedSince = 0; _carried.Clear(); _passenger.Clear(); }
+        public void Clear()
+        {
+            if (With != 0) PED.SET_PED_CAN_BE_KNOCKED_OFF_VEHICLE(PLAYER.PLAYER_PED_ID(), 0);
+            With = 0; _horse = 0; _near = 0; _offAt = 0; _unseatedSince = 0; _leftAt = 0;
+            _carried.Clear(); _boarding.Clear(); _leaving.Clear(); _passenger.Clear();
+        }
 
         static int MyMount() { int me = PLAYER.PLAYER_PED_ID(); return PED.IS_PED_ON_MOUNT(me) ? PED.GET_MOUNT(me) : 0; }
 
-        static void Off(int me) { if (PED.IS_PED_ON_MOUNT(me)) PED._REMOVE_PED_FROM_MOUNT(me, true, false); }
+        static bool Quiet() => MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+            || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+
+        static void AllowRearLasso(int me)
+        {
+            PED.SET_PED_RESET_FLAG(me, 27, false);
+            PED.SET_PED_RESET_FLAG(me, 131, false);
+            PED.SET_PED_RESET_FLAG(me, 295, false);
+            PED.SET_PED_CONFIG_FLAG(me, 157, false);
+            PED.SET_PED_CONFIG_FLAG(me, 249, false);
+            int inv = INVENTORY._INVENTORY_GET_INVENTORY_ID_FROM_PED(me);
+            INVENTORY._INVENTORY_ENABLE_WEAPONS(inv);
+            INVENTORY._INVENTORY_ENABLE_ITEM(inv, LassoThrow.Lasso);
+            INVENTORY._INVENTORY_ENABLE_ITEM(inv, LassoThrow.Reinforced);
+            uint unarmed = MISC.GET_HASH_KEY("WEAPON_UNARMED");
+            uint held = Peds.CurrentWeapon(me);
+            if ((held == 0 || held == unarmed || held == LassoThrow.Lasso)
+                && PAD.IS_CONTROL_PRESSED(0, LassoThrow.HorseAimControl)
+                && WEAPON.HAS_PED_GOT_WEAPON(me, LassoThrow.Lasso, 0, false))
+                WEAPON.SET_CURRENT_PED_WEAPON(me, LassoThrow.Lasso, true, 0, false, false);
+        }
+
+        void Off(int me, long now)
+        {
+            if (Quiet() || _leftAt != 0) return;
+            _leftAt = now;
+            if (PED.IS_PED_ON_MOUNT(me)) TASK.TASK_DISMOUNT_ANIMAL(me, 0, 0, 0, 0, 0);
+        }
 
         // Names come from strangers: no game markup in what we draw.
         static string Clean(string name) => new string(name.Where(ch => ch != '~' && ch != '<' && ch != '>').ToArray());

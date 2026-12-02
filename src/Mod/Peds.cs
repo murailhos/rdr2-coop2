@@ -74,16 +74,24 @@ namespace RDR2Coop.Mod
             float speed = velocity.Length;
             if (lastTaskMs == 0) standing = false;
 
-            // Far behind: jump there where nobody sees it; in view, run to catch up
-            // (unless it's hopelessly far).
+            // A short gap is a run, on screen or not. A coordinate move is only when
+            // they are far enough that the run cannot catch the packet.
             float snapAt = TeleportDistance * (horse ? 2f : 1f);
-            if (gap > snapAt && (gap > snapAt * 4f || !ENTITY.IS_ENTITY_ON_SCREEN(ped)))
+            // On foot, a gap you can see is still a miss: they were standing while the packet moved.
+            // A horse is not moved this way while someone can be sitting it; that throw is the old bug.
+            if (!horse && gap > 12f)
             {
                 ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, target, heading, false, false, false);
                 standing = false;
                 return 0;
             }
-            if (now - lastTaskMs < RetaskEveryMs) return lastTaskMs;
+            if (gap > 48f && !ENTITY.IS_ENTITY_ON_SCREEN(ped))
+            {
+                ENTITY._SET_ENTITY_COORDS_AND_HEADING(ped, target, heading, false, false, false);
+                standing = false;
+                return 0;
+            }
+            if (gap < 3f && now - lastTaskMs < RetaskEveryMs) return lastTaskMs;
 
             if (speed < 0.3f && gap < (horse ? 1f : 0.6f))
             {
@@ -116,9 +124,10 @@ namespace RDR2Coop.Mod
         public static long SteerRider(int rider, Vec3 position, Vec3 velocity, float heading, long lastTaskMs, ref bool standing, long now)
         {
             if (lastTaskMs == 0) standing = false;
-            if (now - lastTaskMs < RetaskEveryMs) return lastTaskMs;
+            float gap = Position(rider).DistanceTo(CoopScript.ToGame(position));
+            if (gap < 3f && now - lastTaskMs < RetaskEveryMs) return lastTaskMs;
             float speed = velocity.Length;
-            if (speed < 0.3f && Position(rider).DistanceTo(CoopScript.ToGame(position)) < 1.5f)
+            if (speed < 0.3f && gap < 1.5f)
             {
                 if (standing) return lastTaskMs;   // one standing order, then left be
                 TASK.TASK_STAND_STILL(rider, -1);
@@ -145,14 +154,36 @@ namespace RDR2Coop.Mod
             return sbyte.MinValue;
         }
 
+        static readonly Dictionary<int, long> _boarding = new Dictionary<int, long>();
+
+        // True while the get-in animation is still playing. The caller does not warp them beside the wagon then.
+        public static bool Boarding(int ped) => _boarding.ContainsKey(ped);
+
         // Puts `ped` in a seat unless it is already there; false while the seat is taken.
+        // Off a hold, the get-in plays first. If it does not take, they are put in the seat.
         public static bool SitIn(int ped, int vehicle, int seat)
         {
             if (!Exists(ped) || !Exists(vehicle)) return false;
             if (seat < -1 || seat >= VEHICLE.GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS(vehicle)) return false;   // a seat from the network it hasn't got
             int there = VEHICLE.GET_PED_IN_VEHICLE_SEAT(vehicle, seat);
-            if (there == ped) return true;
+            if (there == ped) { _boarding.Remove(ped); return true; }
             if (there != 0) return false;
+            bool held = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!held)
+            {
+                long now = System.Environment.TickCount;
+                if (!_boarding.TryGetValue(ped, out long since))
+                {
+                    TASK.TASK_ENTER_VEHICLE(ped, vehicle, 3000, seat, 1.5f, 1, 0);
+                    _boarding[ped] = now;
+                    return false;
+                }
+                if (now - since < 3000 && !PED.IS_PED_IN_VEHICLE(ped, vehicle, false)) return false;
+                _boarding.Remove(ped);
+                TASK.TASK_WARP_PED_INTO_VEHICLE(ped, vehicle, seat);
+                return VEHICLE.GET_PED_IN_VEHICLE_SEAT(vehicle, seat) == ped;
+            }
             PED.SET_PED_INTO_VEHICLE(ped, vehicle, seat);
             return true;
         }

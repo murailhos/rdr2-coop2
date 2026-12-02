@@ -190,7 +190,9 @@ namespace RDR2Coop.Mod
             foreach (var e in link.Roster) if (e.Id != 0 && !_roster.Contains(e.Id)) _roster.Add(e.Id);
             if (link.MyId != 0 && !_roster.Contains(link.MyId)) _roster.Add(link.MyId);
             RefreshReady();
-            if (MayStartMission || _roster.Count <= 1) return;
+            // Free roam has no mission to join. The line stays off so it does not
+            // take Y from the teleport countdown while their world is loading.
+            if (!story || MayStartMission || _roster.Count <= 1) return;
             if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
                 || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
                 return;
@@ -250,9 +252,12 @@ namespace RDR2Coop.Mod
 
             // Far from the host and about to be faded out or moved: ask first. Close by, we're in their world already.
             // During her mission the timer does not drag them. Y still goes. Nothing restarts the mission.
-            // Both have to be ready before that mission fetches anyone.
+            // Both have to be ready before that mission fetches anyone. While that question is up, or while
+            // their world is still on the way, this countdown stays off: Y belongs to the mission, and the
+            // load already brings us over.
             bool heldBack = story && !MayStartMission;
-            bool wanted = far && !_hidden && !_require, go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted && !heldBack);
+            bool wanted = far && !_hidden && !_require && !heldBack && !HostWorld.Taking;
+            bool go = _prompt.Tick(wanted, now, !story) || (_goNow && wanted && !heldBack);
             _goNow = false;
             if (wanted && !go && !_travelDue)
             {
@@ -281,7 +286,7 @@ namespace RDR2Coop.Mod
                 // Not until both have readied: the mission does not fetch them early.
                 // A fast travel waits while this player is down.
                 bool waitTravel = _travelDue && (guestDown || TravelHeld());
-                if (!heldBack && !waitTravel && me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host))
+                if (!heldBack && !waitTravel && !HostWorld.Taking && me.Position.DistanceTo(CoopScript.ToGame(host.Position)) > 20f && !SnowBlocked(host))
                 {
                     if (MoveTo(host, link)) _travelDue = false;
                 }
@@ -289,7 +294,7 @@ namespace RDR2Coop.Mod
                 return;
             }
             if (RequireAfterScene(host, me, link, now)) return;
-            if (_travelDue && !hostHidden)
+            if (_travelDue && !hostHidden && !HostWorld.Taking)
             {
                 // After the host has arrived. Not during the fade, a hold, or the release tick.
                 if (TravelHeld()) return;
@@ -303,7 +308,7 @@ namespace RDR2Coop.Mod
                 return;
             }
             if (heldBack) return;
-            if (far && !SnowBlocked(host))
+            if (far && !HostWorld.Taking && !SnowBlocked(host))
             {
                 CAM.DO_SCREEN_FADE_OUT(300);
                 for (int i = 0; i < 20 && !CAM.IS_SCREEN_FADED_OUT(); i++) Script.Yield();

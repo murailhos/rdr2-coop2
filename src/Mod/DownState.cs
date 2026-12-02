@@ -22,7 +22,7 @@ namespace RDR2Coop.Mod
         const int BringBackForMs = 5000;  // a death we can't undo in this long is let through (never stuck dead)
 
         public bool IsDown { get; private set; }
-        long _calmSince = -1, _lastRagdoll, _lastSay, _deadSince = -1, _clearScreenUntil = -1, _downSince = -1, _bleedHold = -1;
+        long _calmSince = -1, _lastRagdoll, _lastSay, _deadSince = -1, _clearScreenUntil = -1, _downSince = -1, _bleedHold = -1, _tookControl = -10000;
         const int ClearScreenMs = 30000;   // after bringing us back from the game's death: its respawn screen is lifted for this long
         bool _wasDead, _returnAfterDeath, _held, _guarding, _clearLogged, _bledOut, _letGo, _gaveUp, _guestDeathNoted;
 
@@ -61,6 +61,7 @@ namespace RDR2Coop.Mod
             ENTITY.SET_ENTITY_INVINCIBLE(me.Handle, false);
             ENTITY.SET_ENTITY_HEALTH(me.Handle, MaxHealth / 2, 0);
             PLAYER.SET_PLAYER_CONTROL(Game.Player.Handle, true, 0, false);
+            _tookControl = -10000;
             TASK.CLEAR_PED_TASKS(me.Handle, false, false);
             CoopScript.Log("down: pause, map and minimap are back");
             CoopScript.Say("Co-op: " + why);
@@ -140,8 +141,13 @@ namespace RDR2Coop.Mod
                 PED.SET_PED_TO_RAGDOLL(me.Handle, 2000, 2000, 0, false, false, null);
             }
             // Something handed our controls back (the mission party after a cutscene): still down.
-            if (PLAYER.IS_PLAYER_CONTROL_ON(Game.Player.Handle))
+            // Taking them every frame is the native the host died on at 8:22:20 PM. Once, then not
+            // again for 2 s. A quiet hold does not take them.
+            bool quiet = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!quiet && now - _tookControl > 2000 && PLAYER.IS_PLAYER_CONTROL_ON(Game.Player.Handle))
             {
+                _tookControl = now;
                 PLAYER.SET_PLAYER_CONTROL(Game.Player.Handle, false, 0, false);
                 ENTITY.SET_ENTITY_INVINCIBLE(me.Handle, true);
                 CoopScript.Log("down: controls were handed back while down (a cutscene ending?): taken again");

@@ -39,6 +39,8 @@ namespace RDR2Coop.Mod
             public bool Standing;
             public int Blip;
             public bool HogtieSent;
+            public bool OwnerRope;
+            public bool ReleasedRope;
             public uint LookSig;
             public bool? Guarded;        // can't be hurt here (the owner's horse, a mission ally); null: not set yet
             public EntityAction Action;
@@ -190,7 +192,7 @@ namespace RDR2Coop.Mod
                     unsafe { PED.GET_PED_LAST_DAMAGE_BONE(kv.Value.Ped, &b); }
                     uint how = PED.GET_PED_CAUSE_OF_DEATH(kv.Value.Ped);
                     link.SendHit(owner, kv.Key, Hit.Kill, b, how);
-                    if (kv.Value.Guarded != true) Blood.Spray(kv.Value.Ped, b == Hit.HeadBone, how);
+                    Blood.Spray(kv.Value.Ped, b == Hit.HeadBone, how, true);
                     CoopScript.Log($"copy {kv.Key} ({kv.Value.Model:X8}) killed in our game by us (cause {how:X8}): told {owner}'s game to kill it");
                     continue;
                 }
@@ -239,7 +241,7 @@ namespace RDR2Coop.Mod
                         kv.Value.BusyUntilMs = now + react;
                     }
                     link.SendHit(owner, kv.Key, (short)Math.Min(damage, Hit.MaxDamage), bone, weapon);   // more is dropped as a bad packet
-                    if (kv.Value.Guarded != true) Blood.Spray(kv.Value.Ped, bone == Hit.HeadBone, weapon);
+                    Blood.Spray(kv.Value.Ped, bone == Hit.HeadBone, weapon, true);
                     if (now - _hitLogMs > 1000) { _hitLogMs = now; CoopScript.Log($"hit sent to {owner}'s game: copy {kv.Key}, damage {damage}"); }
                 }
             }
@@ -486,9 +488,41 @@ namespace RDR2Coop.Mod
                 Remove(e.Id); return;   // died here but not in the owner's game, and won't get up: respawn next tick
             }
 
-            // We hogtied this copy: the owner's game ties up the real one; the
-            // copy stays tied up here meanwhile.
-            if (PED.IS_PED_HOGTIED(m.Ped))
+            // A lasso or hogtie, whoever started it, stays on this same NPC until that
+            // player finishes. A hold does not start a new rope native.
+            bool ropeHeld = MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
+            if (!ropeHeld)
+            {
+                bool ownerTied = e.Action == EntityAction.Hogtied || e.Action == EntityAction.Lassoed;
+                bool copyTied = Peds.Exists(m.Ped) && (PED.IS_PED_HOGTIED(m.Ped) || PED.IS_PED_LASSOED(m.Ped));
+                if (ownerTied) m.OwnerRope = true;
+                if (RopeHold.Done(m.OwnerRope, ownerTied))
+                {
+                    m.OwnerRope = false;
+                    m.HogtieSent = false;
+                    m.ReleasedRope = true;
+                    TASK.CLEAR_PED_TASKS(m.Ped, false, false);
+                }
+                if (m.ReleasedRope)
+                {
+                    if (!copyTied) m.ReleasedRope = false;
+                    else return;
+                }
+                else if (copyTied && !ownerTied)
+                {
+                    if (!m.HogtieSent)
+                    {
+                        var kind = PED.IS_PED_HOGTIED(m.Ped) ? ActionKind.Hogtie : ActionKind.Lasso;
+                        _link?.SendAction(_ownerId, kind, e.Id);
+                        m.HogtieSent = true;
+                        CoopScript.Log($"{kind} copy {e.Id}: told the owner");
+                    }
+                    return;
+                }
+                else if (!copyTied) m.HogtieSent = false;
+            }
+            else if (PED.IS_PED_HOGTIED(m.Ped))
             {
                 if (e.Action != EntityAction.Hogtied && !m.HogtieSent)
                 {
@@ -498,7 +532,6 @@ namespace RDR2Coop.Mod
                 }
                 return;
             }
-            m.HogtieSent = false;
 
             if (e.MountId != 0 && _mirrors.TryGetValue(e.MountId, out var horse) && Peds.Exists(horse.Ped))
             {
@@ -517,7 +550,7 @@ namespace RDR2Coop.Mod
             }
             else if (PED.IS_PED_IN_ANY_VEHICLE(m.Ped, false))
                 TASK.CLEAR_PED_TASKS_IMMEDIATELY(m.Ped, false, true);   // got out in the owner's game
-            if (!seated && inside != 0 && e.VehicleId != 0
+            if (!seated && inside != 0 && e.VehicleId != 0 && !Peds.Boarding(m.Ped)
                 && !MissionProbe.EntityHold && !MissionProbe.RestartHold && !MissionProbe.HostQuiet && !MissionProbe.InMissionScene)
             {
                 var at = Peds.Position(inside);
@@ -783,6 +816,7 @@ namespace RDR2Coop.Mod
 
         void Glide(MirrorVehicle mv, VehicleState v, Vector3 target, Vector3 current, bool onGround, bool copyDrives, long now)
         {
+            if (CoachHeld()) return;
             bool draft = (v.Flags & VehicleFlags.Draft) != 0;
             int driver = draft && now - mv.LastSpeedMs >= VehicleSteer.DriveEveryMs ? DriverFor(mv, copyDrives, now) : 0;
             VehicleSteer.Glide(mv.Veh, v.Model, target, current, CoopScript.ToGame(v.Velocity), v.Rotation.Z, onGround, draft, driver, ref mv.LastSpeedMs, now);
@@ -961,6 +995,9 @@ namespace RDR2Coop.Mod
         // other players' puppets in the copies.
         public int HandleOf(ushort id) => _mirrors.TryGetValue(id, out var m) && Peds.Exists(m.Ped) && !ENTITY.IS_ENTITY_DEAD(m.Ped) ? m.Ped : 0;
 
+        // The same body, still there when the hit killed it, so the blood and the head wound land on it.
+        public int BodyOf(ushort id) => _mirrors.TryGetValue(id, out var m) && Peds.Exists(m.Ped) ? m.Ped : 0;
+
         public IEnumerable<(uint model, Vector3 pos)> CopyModels() => _mirrors.Values.Where(m => Peds.Exists(m.Ped)).Select(m => (m.Model, Peds.Position(m.Ped)));
         public IEnumerable<int> CopyHandles() => _mirrors.Values.Select(m => m.Ped).Where(Peds.Exists);
 
@@ -985,6 +1022,30 @@ namespace RDR2Coop.Mod
             return 0;
         }
 
+        static int RoperFor(IDictionary<byte, Puppet> puppets, int owner, Vector3 at)
+        {
+            int best = 0;
+            float bestD = 14f;
+            if (puppets != null)
+                foreach (var p in puppets.Values)
+                {
+                    if (!p.Lassoing || !p.Exists) continue;
+                    float d = p.Position.DistanceTo(at);
+                    if (d >= bestD) continue;
+                    bestD = d;
+                    best = p.Handle;
+                }
+            return best != 0 ? best : owner;
+        }
+
+        static bool DraggedBy(IDictionary<byte, Puppet> puppets, int ped)
+        {
+            if (puppets == null || ped == 0) return false;
+            foreach (var p in puppets.Values)
+                if (p.DragVictim == ped) return true;
+            return false;
+        }
+
         // Does what the NPC is busy with in the owner's game (sitting, leaning,
         // hands up, cowering, lying limp). True while it is: no steering then.
         bool ActOut(Mirror m, EntityState e, IDictionary<byte, Puppet> puppets, long now)
@@ -996,7 +1057,9 @@ namespace RDR2Coop.Mod
             bool changed = action != m.Action || scenario != m.Scenario;
             if (changed)
             {
-                if (m.Action != EntityAction.None) TASK.CLEAR_PED_TASKS(m.Ped, false, false);   // stand up, hands down
+                // Clearing the local player's own rope restarts it as a glitch. Leave that one.
+                bool ours = PED._GET_LASSOER_OF_PED(m.Ped) == PLAYER.PLAYER_PED_ID();
+                if (m.Action != EntityAction.None && !ours) TASK.CLEAR_PED_TASKS(m.Ped, false, false);   // stand up, hands down
                 m.Action = action;
                 m.Scenario = scenario;
                 m.LastTaskMs = 0;
@@ -1037,6 +1100,50 @@ namespace RDR2Coop.Mod
                         AUDIO.PLAY_PAIN(m.Ped, 8, 1f, false, false);
                         PED.SET_PED_TO_RAGDOLL(m.Ped, 450, 450, 0, false, false, null);
                     }
+                    break;
+                case EntityAction.Hogtied:
+                    if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                        || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                        break;
+                    if (PED._GET_LASSOER_OF_PED(m.Ped) == PLAYER.PLAYER_PED_ID()) break;
+                    if (!PED.IS_PED_HOGTIED(m.Ped))
+                    {
+                        if (now - m.LastTaskMs > 2000)
+                        {
+                            m.LastTaskMs = now;
+                            TASK.TASK_KNOCKED_OUT_AND_HOGTIED(m.Ped, 0f, 1);
+                        }
+                        break;
+                    }
+                    if (PED.IS_PED_BEING_DRAGGED(m.Ped) || ENTITY.IS_ENTITY_ATTACHED_TO_ANY_PED(m.Ped) || DraggedBy(puppets, m.Ped))
+                        break;
+                    if (Peds.Position(m.Ped).DistanceTo(at) > 8f && now - m.LastTaskMs > 1000)
+                    {
+                        m.LastTaskMs = now;
+                        ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
+                    }
+                    break;
+                case EntityAction.Lassoed:
+                    if (MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+                        || MissionProbe.InMissionScene || MissionProbe.ReleaseTick)
+                        break;
+                    if (PED._GET_LASSOER_OF_PED(m.Ped) == PLAYER.PLAYER_PED_ID()) break;
+                    if (PED.IS_PED_LASSOED(m.Ped) || PED.IS_PED_HOGTIED(m.Ped)) break;
+                    if (now - m.LastTaskMs < 1600) break;
+                    m.LastTaskMs = now;
+                    int roper = 0;
+                    if (puppets != null && puppets.TryGetValue(_ownerId, out var ropePuppet) && ropePuppet.Exists)
+                        roper = ropePuppet.Handle;
+                    roper = RoperFor(puppets, roper, at);
+                    if (roper != 0)
+                    {
+                        if (!WEAPON.HAS_PED_GOT_WEAPON(roper, LassoThrow.Lasso, 0, false))
+                            WEAPON.GIVE_WEAPON_TO_PED(roper, LassoThrow.Lasso, 1, true, false, 0, false, 0.5f, 1f, 0, false, 0f, false);
+                        WEAPON.SET_CURRENT_PED_WEAPON(roper, LassoThrow.Lasso, true, 0, false, false);
+                        TASK.TASK_LASSO_PED(roper, m.Ped);
+                    }
+                    else if (Peds.Position(m.Ped).DistanceTo(at) > 4f)
+                        ENTITY._SET_ENTITY_COORDS_AND_HEADING(m.Ped, at, e.Heading, false, false, false);
                     break;
                 case EntityAction.Grappled:
                     if (now - m.LastTaskMs < 500) break;

@@ -127,7 +127,8 @@ namespace RDR2Coop.Mod
         static bool _said;
 
         static bool Quiet() =>
-            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet || MissionProbe.InMissionScene;
+            MissionProbe.EntityHold || MissionProbe.RestartHold || MissionProbe.HostQuiet
+            || MissionProbe.InMissionScene || MissionProbe.ReleaseTick;
     }
 
     static class Emotes

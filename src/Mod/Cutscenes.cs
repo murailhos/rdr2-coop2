@@ -268,7 +268,10 @@ namespace RDR2Coop.Mod
         static string Text(ulong[] mem, int at, int slots)
         {
             var sb = new System.Text.StringBuilder();
-            for (int i = 0; i < slots * 8; i++)
+            // A short script-memory read is smaller than the layout. Reading past it threw
+            // IndexOutOfRange and skipped the rest of that tick (0.9.0-beta.8.8).
+            if (at < 0 || mem == null) return "";
+            for (int i = 0; i < slots * 8 && at + i / 8 < mem.Length; i++)
             {
                 byte b = (byte)(mem[at + i / 8] >> (8 * (i % 8)));
                 if (b == 0) break;

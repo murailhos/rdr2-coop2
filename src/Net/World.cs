@@ -29,6 +29,7 @@ namespace RDR2Coop.Net
         Cower = 3,
         Ragdoll = 4,      // knocked over, falling
         Hogtied = 5,
+        Lassoed = 9,      // the rope is on them; older builds treat an unknown action as down
         Grappled = 6,     // tackled or held: the copy stays in the hold
         KnockedOut = 7,   // fistfight knockout: stays down on every screen
         Struck = 8,       // the owner just punched this ped: the copy flinches
@@ -337,7 +338,7 @@ namespace RDR2Coop.Net
     // stand-in's clothes, which freezes it in a T-pose while it keeps happening.
     public sealed class LookSender
     {
-        public const int RepeatMs = 15000;
+        public const int RepeatMs = 4000;   // clothes and facial hair again, not twice a second
         uint _sent, _pending;
         long _sentAt = long.MinValue / 2;   // "long ago" without overflowing now - _sentAt
 
@@ -347,9 +348,17 @@ namespace RDR2Coop.Net
         public bool ShouldSend(uint sig, long now, out bool changed)
         {
             bool due = now - _sentAt >= RepeatMs;
-            changed = _sent == 0;
-            if (sig != _sent && sig != _pending) { _pending = sig; if (!due) return false; }   // seen once: wait for the next look, unless a repeat is due anyway
-            else if (sig != _sent) changed = true;                                            // held for two looks: a real change
+            if (_sent == 0)
+            {
+                changed = true;
+                _sent = sig; _pending = 0; _sentAt = now;
+                return true;
+            }
+            changed = false;
+            // A mustache or coat that reads differently for one look stays unsent.
+            // The repeat publishes only the look that held.
+            if (sig != _sent && sig != _pending) { _pending = sig; return false; }
+            if (sig != _sent) changed = true;
             else if (!due) return false;
             _sent = sig; _pending = 0; _sentAt = now;
             return true;
