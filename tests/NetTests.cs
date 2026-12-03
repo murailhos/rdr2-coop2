@@ -2334,6 +2334,10 @@ static class NetTests
         Check(wrap.Push(At(uint.MaxValue, 0), 0), "last sequence before wrap accepted");
         Check(wrap.Push(At(0, 1), 10), "wrapped sequence accepted");
         Check(!wrap.Push(At(uint.MaxValue, 2), 20), "pre-wrap packet rejected after wrap");
+        var gap = new Interpolator(delayMs: 70);
+        gap.Push(At(1, 0), 0);
+        gap.Push(At(2, 20), 400);
+        Near(gap.Sample(410).Position.X, 20, "after packet gap, do not blend from stale position");
     }
 
     static void ExtrapolationCapped()

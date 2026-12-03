@@ -40,8 +40,10 @@ namespace RDR2Coop.Net
         {
             // Sequence numbers wrap; accept only the newer half of the uint range.
             if (_any && unchecked((int)(s.Seq - _lastSeq)) <= 0) return false;
-            if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > 2000)
-                _buffer.Clear();   // a gap: the next point is where they are, not a slide out of the bind pose
+            // A missing run of packets must not become a long, slow interpolation
+            // from the old position when traffic resumes.
+            if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > 250)
+                _buffer.Clear();
             _lastSeq = s.Seq;
             _any = true;
             _buffer.Add(new Entry { ArrivedMs = arrivedMs, State = s });
