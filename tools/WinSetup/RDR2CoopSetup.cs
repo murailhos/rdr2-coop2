@@ -61,25 +61,39 @@ static class Setup
     // ------------------------------------------------------------ install
     static void Install(string game)
     {
+        string sourceAsi = Path.Combine(Here, "RDR2Coop.asi");
+        string sourceMod = Path.Combine(Here, "RDR2Coop");
+        string sourceIni = Path.Combine(Here, "scripts", "RDR2Coop.ini");
+        if (!File.Exists(sourceAsi) || new FileInfo(sourceAsi).Length == 0 || !Directory.Exists(sourceMod)
+            || !File.Exists(Path.Combine(sourceMod, "RDR2Coop.dll")) || !File.Exists(sourceIni))
+            throw new IOException("Pacote incompleto ao lado do instalador. Extraia novamente o ZIP antes de instalar.");
+        string existingIni = Path.Combine(game, "scripts", "RDR2Coop.ini");
+        bool updating = File.Exists(existingIni);
+        var current = updating ? File.ReadAllText(existingIni) : "";
         Console.WriteLine("A few questions (Enter keeps the suggestion):");
-        string name = Ask("Your name, shown to the other players", Environment.UserName);
-        bool runServer = Yes("Run the co-op server in your game (friends connect to you; no separate server needed)?", false);
-        string server = runServer ? "127.0.0.1" : "";
-        while (server.Length == 0) server = Ask("Co-op server address (ask whoever runs the server)", "");
-        string port = Ask("Server port", "27460");
+        string name = updating ? IniValue(current, "Name", Environment.UserName) : Ask("Your name, shown to the other players", Environment.UserName);
+        bool runServer = updating ? IniValue(current, "RunServer", "No").Equals("Yes", StringComparison.OrdinalIgnoreCase)
+                                  : Yes("Run the co-op server in your game (friends connect to you; no separate server needed)?", false);
+        string server = updating ? IniValue(current, "Server", "") : runServer ? "127.0.0.1" : "";
+        while (!updating && server.Length == 0) server = Ask("Co-op server address (ask whoever runs the server)", "");
+        string port = updating ? IniValue(current, "Port", "27460") : Ask("Server port", "27460");
         string password;
+        if (updating) password = IniValue(current, "Password", "");
+        else
         while (true)
         {
             password = ReadSecret("Room password (" + (runServer ? "pick one and tell your friends" : "ask whoever runs the server") + "; not shown as you type): ");
             if (password.Length > 0 && password == ReadSecret("Room password again: ")) break;
             Console.WriteLine("  The two didn't match (or were empty); try again.");
         }
-        bool host = Yes("Do you usually host (your story, missions and enRage world are the shared ones)?", runServer);
-        bool listed = runServer && Yes("List your game in the online server browser (anyone can find it; they still need the password)?", false);
+        bool host = updating ? IniValue(current, "PreferHost", "No").Equals("Yes", StringComparison.OrdinalIgnoreCase)
+                             : Yes("Do you usually host (your story, missions and enRage world are the shared ones)?", runServer);
+        bool listed = updating ? IniValue(current, "Public", "No").Equals("Yes", StringComparison.OrdinalIgnoreCase)
+                               : runServer && Yes("List your game in the online server browser (anyone can find it; they still need the password)?", false);
 
         string scripts = Path.Combine(game, "scripts");
         string nem = Path.Combine(scripts, "NemesisMod.dll");
-        bool useEnrage = host && Directory.Exists(PatchDir)   // the optional enRage co-op patch download is unpacked here
+        bool useEnrage = !updating && host && Directory.Exists(PatchDir)   // the optional enRage co-op patch download is unpacked here
                          && Yes("Install enRage (Nexus mod 10967) with the unofficial co-op patch?", File.Exists(nem));
 
         Console.WriteLine("\nInstalling:");
@@ -108,9 +122,9 @@ static class Setup
             Console.WriteLine("  ScriptHookRDR2DotNet switched off (ScriptHookRDRDotNet.asi.off): the mod's loader runs enRage itself");
         }
         string ini = Path.Combine(scripts, "RDR2Coop.ini");
-        if (!File.Exists(ini) || !File.ReadAllText(ini).Contains("Server="))
+        if (!File.Exists(ini))
             File.Copy(Path.Combine(Here, "scripts", "RDR2Coop.ini"), ini, true);
-        SetIni(ini, new Dictionary<string, string> { { "Name", name }, { "Server", server }, { "Port", port },
+        if (!updating) SetIni(ini, new Dictionary<string, string> { { "Name", name }, { "Server", server }, { "Port", port },
                                                      { "Password", password }, { "PreferHost", host ? "Yes" : "No" },
                                                      { "RunServer", runServer ? "Yes" : "No" }, { "Public", listed ? "Yes" : "No" } });
         Console.WriteLine("  co-op mod installed; settings in " + ini);
@@ -316,8 +330,8 @@ static class Setup
     {
         string scripts = Path.Combine(game, "scripts");
         if (File.Exists(Path.Combine(game, "RDR2Coop.asi"))) File.Delete(Path.Combine(game, "RDR2Coop.asi"));
-        if (Directory.Exists(Path.Combine(game, "RDR2Coop"))) Directory.Delete(Path.Combine(game, "RDR2Coop"), true);
-        foreach (var f in new[] { "RDR2Coop.dll", "RDR2Coop.ini", "RDR2Coop.log", "RDR2Coop.Host.log", "RDR2Coop.Core.log" })
+        ClearKeepingBackup(Path.Combine(game, "RDR2Coop"));
+        foreach (var f in new[] { "RDR2Coop.dll", "RDR2Coop.log", "RDR2Coop.Host.log", "RDR2Coop.Core.log" })
             if (File.Exists(Path.Combine(scripts, f))) File.Delete(Path.Combine(scripts, f));
         Netsh("advfirewall firewall delete rule name=\"" + FirewallRule + "\"");
         string dll = Path.Combine(scripts, "NemesisMod.dll");
@@ -457,6 +471,12 @@ static class Setup
             else text += "\r\n" + kv.Key + "=" + kv.Value + "\r\n";
         }
         File.WriteAllText(path, text);
+    }
+
+    static string IniValue(string text, string key, string fallback)
+    {
+        var match = Regex.Match(text, "^" + Regex.Escape(key) + "=([^\\r\\n]*)", RegexOptions.Multiline);
+        return match.Success ? match.Groups[1].Value : fallback;
     }
 
     static void MoveOver(string from, string to)
