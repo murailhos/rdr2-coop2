@@ -5,7 +5,8 @@ RDR2 Co-op - Windows version (with the installer)
    installs ScriptHookRDR2 (downloaded from dev-c.com, checksum-checked) if
    it's missing, then the co-op mod with its own .NET (nothing else to
    install), and asks your name, the server, its port, the room password and
-   whether you usually host. An older copy of the mod (scripts\RDR2Coop.dll)
+   whether you usually host. On an update the existing RDR2Coop.ini is kept;
+   change settings in that file or through the in-game menu. An older copy of the mod (scripts\RDR2Coop.dll)
    is removed; your settings are kept.
    Windows may warn that the app is from an unknown publisher (it isn't
    signed): click "More info" then "Run anyway". The source is on GitHub.

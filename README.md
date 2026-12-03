@@ -27,6 +27,9 @@ ScriptHookRDR2DotNet V2 (https://github.com/Halen84/ScriptHookRDR2DotNet-V2/rele
 the Linux installer fetches both if they're missing.
 
 ## Install
+When updating, the installers keep an existing `scripts/RDR2Coop.ini` and the
+`RDR2Coop/backup` folder. Change connection settings in the in-game menu or
+edit the INI. Uninstall keeps the INI and save backups for a later reinstall.
 - **Windows:** unpack the Windows zip and double-click `RDR2CoopSetup.exe` (it's
   unsigned: "More info", then "Run anyway"). Or by hand: "INSTALL" in README-PLAYERS.txt.
 - **Linux (Steam + Proton):** unpack the Full zip and run `python3 setup.py` in
