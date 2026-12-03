@@ -8,6 +8,9 @@ namespace RDR2Coop.Net
 {
     public sealed class Interpolator
     {
+        // At 20 Hz, five missing snapshots mean the old pose is no longer useful
+        // as one end of an interpolation. Small jitter stays in the buffer.
+        public const int PacketGapMs = 250;
         struct Entry
         {
             public long ArrivedMs;
@@ -42,7 +45,7 @@ namespace RDR2Coop.Net
             if (_any && unchecked((int)(s.Seq - _lastSeq)) <= 0) return false;
             // A missing run of packets must not become a long, slow interpolation
             // from the old position when traffic resumes.
-            if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > 250)
+            if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > PacketGapMs)
                 _buffer.Clear();
             _lastSeq = s.Seq;
             _any = true;
