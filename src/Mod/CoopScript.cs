@@ -177,6 +177,9 @@ namespace RDR2Coop.Mod
             string name = ini.Get("Coop", "Name", Environment.UserName);
             string server = ini.Get("Coop", "Server", "127.0.0.1");
             int port = ini.Get("Coop", "Port", ServerLink.DefaultPort);
+            if (port < 1 || port > 65535) { Log($"settings: Port={port} is invalid; using {ServerLink.DefaultPort}"); port = ServerLink.DefaultPort; }
+            if (server == "0" || server == "0.0.0.0" || server == "::" || server == "::0")
+            { Log($"settings: Server={server} is not a target address; using 127.0.0.1"); server = "127.0.0.1"; }
             string password = ini.Get("Coop", "Password", "");
             bool preferHost = ini.Get("Coop", "PreferHost", "No").StartsWith("y", StringComparison.OrdinalIgnoreCase);
             string appearAs = ini.Get("Coop", "AppearAs", "");
@@ -188,6 +191,7 @@ namespace RDR2Coop.Mod
             _roomName = ini.Get("Coop", "RoomName", name + "'s game");
             bool runServer = ini.Get("Coop", "RunServer", "No").StartsWith("y", StringComparison.OrdinalIgnoreCase);
             _hostPort = runServer ? port : ini.Get("Coop", "HostPort", ServerLink.DefaultPort);
+            if (_hostPort < 1 || _hostPort > 65535) { Log($"settings: HostPort={_hostPort} is invalid; using {ServerLink.DefaultPort}"); _hostPort = ServerLink.DefaultPort; }
             _hostPassword = runServer ? password : ini.Get("Coop", "HostPassword", "");
             if (runServer)
             {
@@ -467,7 +471,7 @@ namespace RDR2Coop.Mod
             _link.StateReceived += (from, s, at) =>
             {
                 var r = RemoteFor(from);
-                r.Interp.Push(s, at);
+                if (!r.Interp.Push(s, at)) return;
                 r.Last = s;
                 r.HasLast = true;
                 r.HeardMs = at;

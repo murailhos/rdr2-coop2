@@ -2330,6 +2330,10 @@ static class NetTests
         Check(!i.Push(At(5, 1), 10), "duplicate dropped");
         Check(!i.Push(At(3, 1), 20), "older dropped");
         Check(i.Push(At(6, 1), 30), "newer accepted");
+        var wrap = new Interpolator();
+        Check(wrap.Push(At(uint.MaxValue, 0), 0), "last sequence before wrap accepted");
+        Check(wrap.Push(At(0, 1), 10), "wrapped sequence accepted");
+        Check(!wrap.Push(At(uint.MaxValue, 2), 20), "pre-wrap packet rejected after wrap");
     }
 
     static void ExtrapolationCapped()

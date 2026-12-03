@@ -38,7 +38,8 @@ namespace RDR2Coop.Net
         // Returns false for duplicates and stale (out-of-order) snapshots.
         public bool Push(PlayerState s, long arrivedMs)
         {
-            if (_any && s.Seq <= _lastSeq) return false;
+            // Sequence numbers wrap; accept only the newer half of the uint range.
+            if (_any && unchecked((int)(s.Seq - _lastSeq)) <= 0) return false;
             if (_buffer.Count > 0 && arrivedMs - _buffer[_buffer.Count - 1].ArrivedMs > 2000)
                 _buffer.Clear();   // a gap: the next point is where they are, not a slide out of the bind pose
             _lastSeq = s.Seq;
