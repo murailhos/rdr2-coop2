@@ -2338,6 +2338,14 @@ static class NetTests
         gap.Push(At(1, 0), 0);
         gap.Push(At(2, 20), 400);
         Near(gap.Sample(410).Position.X, 20, "after packet gap, do not blend from stale position");
+        var edge = new Interpolator(delayMs: 0);
+        edge.Push(At(1, 0), 1000);
+        edge.Push(At(2, 10), 1000 + Interpolator.PacketGapMs);
+        Near(edge.Sample(1125).Position.X, 5, "gap at threshold still blends");
+        edge.Push(At(3, 30), 1251 + Interpolator.PacketGapMs);
+        Near(edge.Sample(1500).Position.X, 30, "gap above threshold drops stale endpoint");
+        edge.Clear();
+        Check(edge.Push(At(1, 2), 1600), "new session accepts restarted sequence");
     }
 
     static void ExtrapolationCapped()
@@ -3842,7 +3850,9 @@ static class NetTests
             if (port == 0) port = new Random().Next(28000, 29000);
             var s = new RelayServer { Port = port, _builtIn = builtIn };
             if (builtIn) { s._host = new RelayHost(port, "pw", _ => { }); s.Port = s._host.Port; return s; }
-            var psi = new ProcessStartInfo("python3", $"-u server/relay.py --port {port} --password pw")
+            // Windows' python3 App Execution Alias can be a Store stub even when Python is installed.
+            string python = Environment.OSVersion.Platform == PlatformID.Win32NT ? "python" : "python3";
+            var psi = new ProcessStartInfo(python, $"-u server/relay.py --port {port} --password pw")
                 { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
             s._p = Process.Start(psi);
             s._p.StandardOutput.ReadLine();   // "relay on udp/..."
