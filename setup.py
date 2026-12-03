@@ -223,9 +223,13 @@ def write_ini(game, default_ini, settings):
     scripts = game / "scripts"
     scripts.mkdir(exist_ok=True)
     ini = scripts / "RDR2Coop.ini"
-    if not ini.exists() or "Server=" not in ini.read_text(errors="replace"):
+    fresh = not ini.exists()
+    if fresh:
         shutil.copy2(default_ini, ini)
-    set_ini(ini, settings)
+    if fresh:
+        set_ini(ini, settings)
+    else:
+        say(f"  existing settings kept: {ini}")
     say(f"  co-op mod installed; settings in {ini}")
 
 
@@ -313,8 +317,8 @@ def install_enrage_patch(scripts):
 def uninstall(game):
     scripts = game / "scripts"
     (game / "RDR2Coop.asi").unlink(missing_ok=True)
-    shutil.rmtree(game / "RDR2Coop", ignore_errors=True)
-    for f in ("RDR2Coop.dll", "RDR2Coop.ini", "RDR2Coop.log", "RDR2Coop.Host.log", "RDR2Coop.Core.log"):
+    clear_keeping_backup(game / "RDR2Coop")
+    for f in ("RDR2Coop.dll", "RDR2Coop.log", "RDR2Coop.Host.log", "RDR2Coop.Core.log"):
         (scripts / f).unlink(missing_ok=True)
     off = scripts / "NemesisMod.dll.off-for-coop"
     if off.is_file():
@@ -387,6 +391,9 @@ def main():
         "Install enRage (Nexus mod 10967) with the unofficial co-op patch?", default=nem.is_file())
 
     say("\nInstalling:")
+    if not (HERE / "RDR2Coop.asi").is_file() or (HERE / "RDR2Coop.asi").stat().st_size == 0 \
+            or not (HERE / "RDR2Coop/RDR2Coop.dll").is_file() or not (HERE / "scripts/RDR2Coop.ini").is_file():
+        fail("Incomplete release package: extract the full mod archive before installing.")
     install_scripthook(game)
     install_coop(game, settings)
     if run_server:
